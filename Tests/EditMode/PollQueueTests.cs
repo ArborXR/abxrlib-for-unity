@@ -43,7 +43,7 @@ public class PollQueueTests
         _queue.Add(Poll(Question, secondResponses, a => second = a));
 
         Assert.AreEqual(1, _shown.Count, "only the first poll should be up");
-        Assert.AreSame(firstResponses, _queue.Current.Responses);
+        CollectionAssert.AreEqual(firstResponses, _queue.Current.Responses);
 
         _queue.Answer("First aid");
         _queue.ShowNext();
@@ -51,7 +51,7 @@ public class PollQueueTests
         Assert.AreEqual("First aid", first);
         Assert.IsNull(second, "the first answer reached the second poll's callback");
         Assert.AreEqual(2, _shown.Count, "the second poll didn't open");
-        Assert.AreSame(secondResponses, _queue.Current.Responses, "the second poll lost its responses");
+        CollectionAssert.AreEqual(secondResponses, _queue.Current.Responses, "the second poll lost its responses");
 
         _queue.Answer("Lifting");
         _queue.ShowNext();
@@ -76,11 +76,33 @@ public class PollQueueTests
 
         _queue.Answer("up");
         _queue.ShowNext();
-        Assert.AreSame(firstResponses, _queue.Current.Responses, "the first copy showed the second copy's responses");
+        CollectionAssert.AreEqual(firstResponses, _queue.Current.Responses, "the first copy showed the second copy's responses");
 
         _queue.Answer("First aid");
         _queue.ShowNext();
-        Assert.AreSame(secondResponses, _queue.Current.Responses, "the second copy lost its responses");
+        CollectionAssert.AreEqual(secondResponses, _queue.Current.Responses, "the second copy lost its responses");
+    }
+
+    [Test]
+    public void AResponsesListReusedForTheNextPoll_DoesNotChangeTheQueuedOne()
+    {
+        // An app that builds its choices in one list and asks again while the first poll waits. Holding the app's list,
+        // both polls showed the second poll's responses.
+        var choices = new List<string> { "Fire safety", "First aid" };
+        _queue.Add(Poll("How was it?"));
+        _queue.Add(Poll(Question, choices));
+        choices.Clear();
+        choices.AddRange(new[] { "Ladders", "Lifting", "Lockout" });
+        _queue.Add(Poll(Question, choices));
+
+        _queue.Answer("up");
+        _queue.ShowNext();
+        CollectionAssert.AreEqual(new[] { "Fire safety", "First aid" }, _queue.Current.Responses,
+            "the first poll showed the second poll's responses");
+
+        _queue.Answer("First aid");
+        _queue.ShowNext();
+        CollectionAssert.AreEqual(new[] { "Ladders", "Lifting", "Lockout" }, _queue.Current.Responses);
     }
 
     [Test]

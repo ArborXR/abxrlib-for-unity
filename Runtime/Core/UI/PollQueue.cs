@@ -14,7 +14,7 @@ using AbxrLib.Runtime.Types;
 
 namespace AbxrLib.Runtime.Core.UI
 {
-    /// <summary>A poll an app asked for, with its own responses and callback.</summary>
+    /// <summary>A poll an app asked for, with its own copy of the responses and its callback.</summary>
     internal sealed class QueuedPoll
     {
         public readonly string Prompt;
@@ -26,7 +26,8 @@ namespace AbxrLib.Runtime.Core.UI
         {
             Prompt = prompt;
             Type = type;
-            Responses = responses;
+            // A copy: an app that reuses one list for its next PollUser would otherwise change this poll's buttons.
+            Responses = responses == null ? null : new List<string>(responses);
             Callback = callback;
         }
     }
