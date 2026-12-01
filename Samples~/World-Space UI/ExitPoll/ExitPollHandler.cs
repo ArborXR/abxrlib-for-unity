@@ -181,6 +181,8 @@ namespace AbxrLib.Runtime.UI.ExitPoll
 
         public static void OnButtonClicked(string response)
         {
+            // A second press in the frame the last poll was answered: there's no poll left to answer or record.
+            if (Polls.Current == null) return;
             Destroy(_pollInstance);
             Destroy(_panelInstance);
             QueuedPoll answered = Polls.Answer(response);
@@ -189,7 +191,7 @@ namespace AbxrLib.Runtime.UI.ExitPoll
             {
                 Abxr.Event(PollEventString, new Dictionary<string, string>
                 {
-                    [PollQuestionString] = answered?.Prompt,
+                    [PollQuestionString] = answered.Prompt,
                     [PollResponseString] = response
                 });
             }
