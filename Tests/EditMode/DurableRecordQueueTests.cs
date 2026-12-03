@@ -727,6 +727,28 @@ public class DurableRecordQueueTests
     }
 
     [Test]
+    public void Budget_DroppingLiveTelemetry_WritesTheResetSummaryFirst()
+    {
+        var store = new FaultyQueueStore(_root);
+        var q = NewQueue(store);
+        q.SaveSignIn(SignIn("s"));
+        foreach (var n in new[] { "t1", "t2", "t3" }) q.Add("s", Telemetry(n));
+        q.Ack(q.PeekLive(RecordStream.Data, 2)); // t1 and t2 are sent
+        store.FailSummaryWrites = true; // a full disk
+        _budget = 1;
+        q.Flush();
+
+        _budget = 50L * 1024 * 1024;
+        q.Flush();
+        q.Add("s", Telemetry("t4"));
+        q.Flush();
+
+        // The app is killed here. The next launch still sends t4.
+        var next = NewQueue();
+        CollectionAssert.Contains(next.SealedSessions().SelectMany(s => DrainData(next, s, 10)).ToList(), "t4");
+    }
+
+    [Test]
     public void Budget_WithOnlyTheLiveSessionLeft_RefusesNewRecords()
     {
         _budget = 2048;

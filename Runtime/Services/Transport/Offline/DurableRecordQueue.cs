@@ -622,9 +622,18 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 {
                     if (_store.StreamSize(s.Summary.fileKey, QueueFile.Telemetry) == 0) continue;
                     int dropped = state.Pending;
-                    _diskBytes -= _store.DeleteStream(s.Summary.fileKey, QueueFile.Telemetry);
+                    var before = (state.acked, state.count, state.ackedCount, state.epoch);
                     state.Reset();
                     s.SummaryDirty = true;
+                    // The live session appends again from the start of the file, so its reset summary goes first, as in
+                    // CompactLive: a summary lost after the delete would put the old offset past the new records, and the
+                    // next launch would take them for sent. A sealed session gets no new records, so its order doesn't matter.
+                    if (s == _live && !WriteSummaryIfDirty(s, durable: true))
+                    {
+                        (state.acked, state.count, state.ackedCount, state.epoch) = before;
+                        continue;
+                    }
+                    _diskBytes -= _store.DeleteStream(s.Summary.fileKey, QueueFile.Telemetry);
                     WriteSummaryIfDirty(s);
                     Logcat.Warning($"The offline queue is over its disk budget, so it dropped {dropped} telemetry records of session {s.SessionId}.");
                     if (dropped > 0) OnDropped?.Invoke(s.SessionId, dropped, AbxrObserver.DropReason.Retention, null);
