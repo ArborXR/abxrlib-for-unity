@@ -384,6 +384,27 @@ public class DurableRecordQueueTests
     }
 
     [Test]
+    public void Load_ASessionWhoseRecordsCantBeCounted_DoesntStopTheOthers()
+    {
+        var q = NewQueue();
+        foreach (var id in new[] { "a", "b", "c" })
+        {
+            q.SaveSignIn(SignIn(id));
+            q.Add(id, Event(id + "1"));
+            _now = _now.AddMinutes(1);
+            q.SealLive();
+        }
+        // The first session the store lists, so a load that stops there would miss the rest.
+        string first = new FileQueueStore(_root).ReadSummaries().First().key;
+        string firstId = q.SealedSessions().Single(s => s.Summary.fileKey == first).SessionId;
+
+        var next = NewQueue(new FaultyQueueStore(_root) { FailCountFor = first });
+
+        CollectionAssert.AreEquivalent(new[] { "a", "b", "c" }.Where(id => id != firstId), next.SealedSessions().Select(s => s.SessionId));
+        Assert.AreEqual(3, NewQueue().SealedSessions().Count, "It loads on a later launch.");
+    }
+
+    [Test]
     public void Load_KeepsASessionWhoseSummaryCantBeRead_ForALaterLaunch()
     {
         var q = NewQueue();
@@ -819,6 +840,8 @@ internal sealed class FaultyQueueStore : IQueueStore
     public bool FailSummaryReads;
     public bool FailReads;
     public bool FailAppends;
+    /// <summary>The session key whose record files can't be counted.</summary>
+    public string FailCountFor;
     public bool FailSummaryWrites;
     public bool FailTruncates;
     public bool KillAtTruncate;
@@ -839,7 +862,8 @@ internal sealed class FaultyQueueStore : IQueueStore
         _files.DeleteOrphans();
     }
 
-    public int CountAfter(string key, QueueFile file, long after) => _files.CountAfter(key, file, after);
+    public int CountAfter(string key, QueueFile file, long after) =>
+        key == FailCountFor ? throw new IOException("Sharing violation (simulated).") : _files.CountAfter(key, file, after);
 
     public void Append(string key, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
     {

@@ -180,45 +180,55 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     // The file couldn't be read this launch (another process holds it, an I/O error). That says nothing
                     // about its contents, so the session waits for a later launch instead of being deleted.
                     if (json == null) continue;
-                    SessionSummary summary = null;
                     try
                     {
-                        var version = JObject.Parse(json).Value<int?>("formatVersion") ?? 0;
-                        // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
-                        if (version > SessionSummary.CurrentFormat) continue;
-                        summary = JsonConvert.DeserializeObject<SessionSummary>(json);
-                    }
-                    catch (Exception ex) { Logcat.Warning($"Dropped an unreadable offline session summary: {ex.Message}"); }
+                        SessionSummary summary = null;
+                        try
+                        {
+                            var version = JObject.Parse(json).Value<int?>("formatVersion") ?? 0;
+                            // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
+                            if (version > SessionSummary.CurrentFormat) continue;
+                            summary = JsonConvert.DeserializeObject<SessionSummary>(json);
+                        }
+                        catch (Exception ex) { Logcat.Warning($"Dropped an unreadable offline session summary: {ex.Message}"); }
 
-                    if (summary == null || string.IsNullOrEmpty(summary.sessionId))
-                    {
-                        _store.DeleteSession(key);
-                        continue;
+                        if (summary == null || string.IsNullOrEmpty(summary.sessionId))
+                        {
+                            _store.DeleteSession(key);
+                            continue;
+                        }
+                        summary.fileKey = key;
+                        var session = new StoredSession { Summary = summary };
+                        if (summary.formatVersion < SessionSummary.CurrentFormat)
+                        {
+                            summary.formatVersion = SessionSummary.CurrentFormat;
+                            session.SummaryDirty = true;
+                        }
+                        if (!summary.sealedAt.HasValue)
+                        {
+                            summary.sealedAt = _utcNow();
+                            session.SummaryDirty = true;
+                        }
+                        // The store is the truth: a kill between an append and its summary write leaves the count behind,
+                        // and a session whose count says it's done would be deleted with records still unsent.
+                        foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
+                        {
+                            var state = summary.State(f);
+                            int count = state.ackedCount + _store.CountAfter(key, f, state.acked);
+                            if (count != state.count) { state.count = count; session.SummaryDirty = true; }
+                        }
+                        long bytes = _store.SummarySize(key);
+                        foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
+                            bytes += _store.StreamSize(key, f);
+                        _sessions.Add(session);
+                        _diskBytes += bytes;
                     }
-                    summary.fileKey = key;
-                    var session = new StoredSession { Summary = summary };
-                    if (summary.formatVersion < SessionSummary.CurrentFormat)
+                    catch (Exception ex)
                     {
-                        summary.formatVersion = SessionSummary.CurrentFormat;
-                        session.SummaryDirty = true;
+                        // A record file couldn't be read this launch. The session waits for a later launch, and the
+                        // sessions after it still load.
+                        Logcat.Warning($"Couldn't load an offline session this launch: {ex.Message}");
                     }
-                    if (!summary.sealedAt.HasValue)
-                    {
-                        summary.sealedAt = _utcNow();
-                        session.SummaryDirty = true;
-                    }
-                    // The store is the truth: a kill between an append and its summary write leaves the count behind,
-                    // and a session whose count says it's done would be deleted with records still unsent.
-                    foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
-                    {
-                        var state = summary.State(f);
-                        int count = state.ackedCount + _store.CountAfter(key, f, state.acked);
-                        if (count != state.count) { state.count = count; session.SummaryDirty = true; }
-                    }
-                    _sessions.Add(session);
-                    _diskBytes += _store.SummarySize(key);
-                    foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
-                        _diskBytes += _store.StreamSize(key, f);
                 }
                 _store.DeleteOrphans();
             }
