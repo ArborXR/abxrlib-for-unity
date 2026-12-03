@@ -17,6 +17,11 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     {
         /// <summary>A stream that's been fully acknowledged is emptied once it reaches this size, so a long session online doesn't grow on disk.</summary>
         internal const long CompactAtBytes = 256 * 1024;
+        /// <summary>
+        /// Most bytes one read returns, so a large chunk size (dataEntriesPerSendAttempt goes up to 1,000) can't build an
+        /// oversized request. A record bigger than this is still read on its own.
+        /// </summary>
+        internal const long MaxReadBytes = 1024 * 1024;
         private const string SummaryPrefix = "s-";
 
         private readonly string _root;
@@ -86,7 +91,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
         }
 
-        public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) => ReadLines(FilePath(key, file), after, max);
+        public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) => ReadLines(FilePath(key, file), after, max, MaxReadBytes);
 
         public long WriteSummary(string key, string json, bool durable)
         {
@@ -214,10 +219,11 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         }
 
         /// <summary>
-        /// Up to max complete lines from offset, each with the byte offset just past it. A last line with no newline (torn by
-        /// a kill, or still being written) isn't returned.
+        /// Up to max complete lines from offset, each with the byte offset just past it, holding no more than maxBytes
+        /// (newlines included). The first line is returned even when it's larger, so a read always makes progress. A last
+        /// line with no newline (torn by a kill, or still being written) isn't returned.
         /// </summary>
-        internal static List<(string line, long end)> ReadLines(string path, long offset, int max)
+        internal static List<(string line, long end)> ReadLines(string path, long offset, int max, long maxBytes = MaxReadBytes)
         {
             var result = new List<(string, long)>();
             if (max <= 0 || !File.Exists(path)) return result;
@@ -228,11 +234,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 var buffer = new byte[16 * 1024];
                 var line = new MemoryStream();
                 long pos = offset;
+                bool full = false;
                 int read;
-                while (result.Count < max && (read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                while (!full && result.Count < max && (read = fs.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     for (int i = 0; i < read && result.Count < max; i++)
                     {
+                        // The line being read would take the result past maxBytes, and there's already one to return.
+                        if (result.Count > 0 && pos + 1 - offset > maxBytes) { full = true; break; }
                         pos++;
                         if (buffer[i] != (byte)'\n') { line.WriteByte(buffer[i]); continue; }
                         result.Add((Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length), pos));

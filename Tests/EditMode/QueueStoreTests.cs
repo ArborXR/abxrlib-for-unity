@@ -1,10 +1,11 @@
 // Copyright (c) 2026 ArborXR. All rights reserved.
 // EditMode tests for the durable queue over its file store (SDK-72, offline RFC D13), the store on every platform with
-// a disk: relaunches, paging a large backlog, kills mid-write and the record size cap.
+// a disk: relaunches, paging a large backlog, kills mid-write, the byte cap on a read and the record size cap.
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using AbxrLib.Runtime.Services.Transport;
 using AbxrLib.Runtime.Services.Transport.Offline;
 using AbxrLib.Runtime.Types;
@@ -153,6 +154,50 @@ public class FileQueueStoreTests
 
         Assert.AreEqual(2, reloaded.PendingRecords);
         CollectionAssert.AreEqual(new[] { "a", "b" }, DrainData(reloaded, reloaded.SealedSessions().Single(), 10));
+    }
+
+    [Test]
+    public void ReadLines_StopsAtTheByteCap_ButAlwaysReturnsOneLine()
+    {
+        Directory.CreateDirectory(_root);
+        string path = Path.Combine(_root, "capped.jsonl");
+        string line = new string('x', 99); // 100 bytes with its newline
+        File.WriteAllText(path, string.Concat(Enumerable.Repeat(line + "\n", 5)), new UTF8Encoding(false));
+
+        var capped = FileQueueStore.ReadLines(path, 0, 10, maxBytes: 250);
+        Assert.AreEqual(2, capped.Count, "A third line would take the read past 250 bytes.");
+        Assert.AreEqual(200, capped[1].end);
+        Assert.AreEqual(2, FileQueueStore.ReadLines(path, 0, 10, maxBytes: 200).Count, "Lines that fill the cap exactly fit.");
+
+        var next = FileQueueStore.ReadLines(path, capped[1].end, 10, maxBytes: 250);
+        CollectionAssert.AreEqual(new long[] { 300, 400 }, next.Select(l => l.end), "The next read starts where the capped one stopped.");
+
+        var oversized = FileQueueStore.ReadLines(path, 0, 10, maxBytes: 50);
+        Assert.AreEqual(1, oversized.Count, "A line over the cap is still read on its own, so the queue never stalls.");
+        Assert.AreEqual(100, oversized[0].end);
+    }
+
+    [Test]
+    public void ALargeChunkSize_IsCappedByBytes_AndStillSendsEveryRecordInOrder()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        var names = Enumerable.Range(0, 12).Select(i => "e" + i).ToList();
+        foreach (var n in names)
+            q.Add("s", new QueuedRecord(QueuedKind.Event, new EventPayload
+            {
+                name = n,
+                meta = new Dictionary<string, string> { ["blob"] = new string('x', 200 * 1024) },
+                recordId = Guid.NewGuid().ToString()
+            }));
+        q.SealLive();
+        var session = q.SealedSessions().Single();
+
+        var chunk = q.Peek(session, RecordStream.Data, 500);
+
+        Assert.AreEqual(5, chunk.Records.Count, "Five 200 KB records fit in the 1 MB read; a sixth would not.");
+        CollectionAssert.AreEqual(names, DrainData(q, session, 500));
+        Assert.AreEqual(0, q.PendingSessions);
     }
 
     [Test]

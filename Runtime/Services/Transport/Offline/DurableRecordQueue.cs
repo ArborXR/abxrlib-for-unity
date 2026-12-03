@@ -97,8 +97,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     {
         internal const int MaxFailedReplays = 3;
         /// <summary>
-        /// Largest record the queue keeps, in UTF-16 characters (about the same in bytes for this JSON), so one record
-        /// can't make an upload request huge.
+        /// Largest record the queue keeps, in UTF-16 characters (about the same in bytes for this JSON). It keeps one
+        /// record well under a read's byte cap (<see cref="FileQueueStore.MaxReadBytes"/>), so a chunk holds more than one.
         /// </summary>
         internal const int MaxRecordChars = 512 * 1024;
 
