@@ -105,6 +105,31 @@ public class DurableRecordQueueTests
     }
 
     [Test]
+    public void Line_KeepsDateLikeStringsAsWritten()
+    {
+        var evt = new QueuedRecord(QueuedKind.Event, new EventPayload
+        {
+            name = "e", timestamp = "2026-12-03T10:15:30.123Z",
+            meta = new Dictionary<string, string> { ["started"] = "2026-12-01T08:00:00Z" }, recordId = "id-e"
+        });
+        var storage = new QueuedRecord(QueuedKind.Storage, new StoragePayload
+        {
+            name = "s", timestamp = "2026-12-03T10:15:30.123Z",
+            data = new List<Dictionary<string, string>> { new Dictionary<string, string> { ["due"] = "2026-12-10T00:00:00+02:00" } }, recordId = "id-s"
+        });
+
+        Assert.IsTrue(DurableRecordQueue.TryParseLine(DurableRecordQueue.ToLine(evt), out var evtBack));
+        Assert.IsTrue(DurableRecordQueue.TryParseLine(DurableRecordQueue.ToLine(storage), out var storageBack));
+
+        var e = (EventPayload)evtBack.Payload;
+        Assert.AreEqual("2026-12-03T10:15:30.123Z", e.timestamp);
+        Assert.AreEqual("2026-12-01T08:00:00Z", e.meta["started"]);
+        var s = (StoragePayload)storageBack.Payload;
+        Assert.AreEqual("2026-12-03T10:15:30.123Z", s.timestamp);
+        Assert.AreEqual("2026-12-10T00:00:00+02:00", s.data[0]["due"]);
+    }
+
+    [Test]
     public void ReadLines_SkipsATornLastLine()
     {
         Directory.CreateDirectory(_root);

@@ -653,7 +653,11 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             record = null;
             try
             {
-                var obj = JObject.Parse(line);
+                // Strings stay as written. JObject.Parse would turn ISO-8601 text (timestamps, and meta or storage values
+                // that look like dates) into dates, and ToObject would write them back as "MM/dd/yyyy HH:mm:ss".
+                JObject obj;
+                using (var reader = new JsonTextReader(new StringReader(line)) { DateParseHandling = DateParseHandling.None })
+                    obj = JObject.Load(reader);
                 var r = obj["r"];
                 if (r == null || r.Type != JTokenType.Object) return false;
                 switch (obj.Value<string>("k"))
