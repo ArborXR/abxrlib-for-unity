@@ -89,8 +89,9 @@ namespace AbxrLib.Runtime.Services.Transport
         private string _inFlightSessionId;
         /// <summary>The live chunk out for each stream, so the quit/EndSession flush doesn't send those records a second time.</summary>
         private readonly RecordChunk[] _liveInFlight = new RecordChunk[2];
-        /// <summary>Set after a live 401 asks auth for a fresh token, so a second 401 waits instead of asking again.</summary>
-        private bool _liveReSignRequested;
+        /// <summary>When a live 401 last asked auth for a fresh token. Another 401 asks again only after <see cref="LiveReSignIntervalSeconds"/>.</summary>
+        private float _liveReSignAskedAt = float.NegativeInfinity;
+        private const float LiveReSignIntervalSeconds = 60f;
         private int _uploadedThisRun;
         private global::Abxr.UploadStatus _lastStatus = new global::Abxr.UploadStatus(0, 0, 0);
         private float _lastStatusRaisedAt = float.MinValue;
@@ -386,6 +387,8 @@ namespace AbxrLib.Runtime.Services.Transport
             lock (_lock)
             {
                 dropped = _queue.SealLive();
+                // The next session signs in with its own token.
+                _liveReSignAskedAt = float.NegativeInfinity;
                 // In memory a sealed session is gone, so a send still out for it stops.
                 if (!_queue.IsDurable) _clearGeneration++;
             }
@@ -684,7 +687,7 @@ namespace AbxrLib.Runtime.Services.Transport
             {
                 case ChunkOutcome.Done:
                     Acknowledge(chunk);
-                    _liveReSignRequested = false;
+                    _liveReSignAskedAt = float.NegativeInfinity;
                     _backingOff[(int)stream] = false;
                     // The device is online: send the rest without waiting, and let a replay start.
                     bool pending;
@@ -706,10 +709,14 @@ namespace AbxrLib.Runtime.Services.Transport
                     _backingOff[(int)stream] = true;
                     break;
                 case ChunkOutcome.Unauthorized:
-                    // The token stopped working before re-auth polling replaced it. Ask once for a new one for this session.
-                    if (!_liveReSignRequested)
+                    // The token stopped working before re-auth polling replaced it. Ask auth for a new one at most once a
+                    // minute, and otherwise wait sendNextBatchWaitSeconds (set when this send started) instead of resending
+                    // as records arrive. A 401 for a session that ended while its chunk was out says nothing about the
+                    // live session's token.
+                    _backingOff[(int)stream] = true;
+                    if (chunk.SessionId == _authService.SessionId && Time.time - _liveReSignAskedAt >= LiveReSignIntervalSeconds)
                     {
-                        _liveReSignRequested = true;
+                        _liveReSignAskedAt = Time.time;
                         _authService.RefreshSessionToken();
                         SetNextSend(stream, Time.time + 2f);
                     }

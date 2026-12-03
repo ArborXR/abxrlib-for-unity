@@ -207,6 +207,30 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsTrue(sent.All(b => Regex.Matches(b, "\"recordId\"").Count <= 2), "Each request carries one chunk.");
     }
 
+    [UnityTest]
+    public IEnumerator LiveUnauthorized_AsksForANewTokenOnce_AndWaitsInsteadOfResendingAsRecordsArrive()
+    {
+        ModifyConfig("dataEntriesPerSendAttempt", 1);
+        ModifyConfig("maxCallFrequencySeconds", 0.1f);
+        _server.Respond = (path, body) => path == DataPath ? new LocalRestServer.Answer(401, "{\"detail\":\"Invalid token\"}") : Answer(path, body);
+        SimulateAuth();
+        Abxr.Event("u0", null, sendTelemetry: false);
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+        // The first 401 asks auth for a new token and tries again 2 seconds later. The second waits sendNextBatchWaitSeconds.
+        yield return WaitFor(() => _server.Bodies(DataPath).Count >= 2, 5f);
+        Assert.AreEqual(2, _server.Bodies(DataPath).Count);
+
+        float until = Time.realtimeSinceStartup + 1.5f;
+        for (int i = 1; Time.realtimeSinceStartup < until; i++)
+        {
+            Abxr.Event("u" + i, null, sendTelemetry: false);
+            yield return null;
+        }
+
+        Assert.AreEqual(2, _server.Bodies(DataPath).Count, "New records don't resend what the backend refused as unauthorized.");
+        Assert.LessOrEqual(_server.Bodies(AuthPath).Count, 1, "One request for a new token.");
+    }
+
     // ── Offline sign-in from the cached policy (D7) ──────────
 
     private static readonly string OrgToken = "eyJhbGciOiJIUzI1NiJ9." +
