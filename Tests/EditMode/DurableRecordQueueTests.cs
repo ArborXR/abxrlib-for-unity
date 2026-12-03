@@ -105,6 +105,42 @@ public class DurableRecordQueueTests
     }
 
     [Test]
+    public void Line_StaysOnOneLine_WhenTheAppIndentsJsonByDefault()
+    {
+        var restore = IndentJsonByDefault();
+        try
+        {
+            var q = NewQueue();
+            q.SaveSignIn(SignIn("s"));
+            q.Add("s", Event("a"));
+            q.SealLive();
+            CollectionAssert.AreEqual(new[] { "a" }, DrainData(q, q.SealedSessions().Single(), 10));
+        }
+        finally
+        {
+            restore();
+        }
+    }
+
+    /// <summary>
+    /// Sets JsonConvert.DefaultSettings to indent, as an app might, and returns what puts it back. By reflection, since
+    /// this assembly has no Newtonsoft.
+    /// </summary>
+    private static Action IndentJsonByDefault()
+    {
+        Type Json(string name) => Type.GetType("Newtonsoft.Json." + name + ", Newtonsoft.Json", true);
+        var settingsType = Json("JsonSerializerSettings");
+        var settings = Activator.CreateInstance(settingsType);
+        settingsType.GetProperty("Formatting").SetValue(settings, Enum.Parse(Json("Formatting"), "Indented"));
+        var factory = System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(settingsType),
+            System.Linq.Expressions.Expression.Constant(settings, settingsType)).Compile();
+        var property = Json("JsonConvert").GetProperty("DefaultSettings");
+        var before = property.GetValue(null);
+        property.SetValue(null, factory);
+        return () => property.SetValue(null, before);
+    }
+
+    [Test]
     public void Line_KeepsDateLikeStringsAsWritten()
     {
         var evt = new QueuedRecord(QueuedKind.Event, new EventPayload

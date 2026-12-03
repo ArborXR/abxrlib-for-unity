@@ -689,7 +689,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 QueuedKind.Telemetry => 't',
                 _ => 's'
             };
-            return "{\"k\":\"" + k + "\",\"r\":" + JsonConvert.SerializeObject(record.Payload) + "}";
+            // Formatting.None overrides an app's JsonConvert.DefaultSettings: an indented record would span several lines,
+            // and each would be skipped as unreadable.
+            return "{\"k\":\"" + k + "\",\"r\":" + JsonConvert.SerializeObject(record.Payload, Formatting.None) + "}";
         }
 
         internal static bool TryParseLine(string line, out QueuedRecord record)
