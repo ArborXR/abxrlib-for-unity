@@ -99,7 +99,17 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         {
             var credentials = _host.CurrentCredentials();
             if (credentials == null) { keepGoing(false); yield break; }
-            if (_queue.DiscardIfNothingToSend(session)) { keepGoing(true); yield break; }
+            switch (_queue.CheckSendable(session))
+            {
+                case Sendable.Gone:
+                    keepGoing(true);
+                    yield break;
+                case Sendable.NotYet:
+                    // Signing in would find nothing to send. Wait instead of signing it in again every tick.
+                    WaitBeforeNextRun();
+                    keepGoing(true);
+                    yield break;
+            }
             var signIn = session.SignIn;
             if (signIn?.payload == null)
             {
@@ -172,13 +182,18 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     }
                 }
 
-                // Records first, then storage.
-                RecordChunk chunk = _queue.Peek(session, RecordStream.Data, _host.ChunkSize(RecordStream.Data))
-                    ?? _queue.Peek(session, RecordStream.Storage, _host.ChunkSize(RecordStream.Storage));
+                // Records first, then storage. A file that can't be read now waits, so storage doesn't go out ahead of it.
+                if (!_queue.TryPeek(session, RecordStream.Data, _host.ChunkSize(RecordStream.Data), out var chunk)
+                    || chunk == null && !_queue.TryPeek(session, RecordStream.Storage, _host.ChunkSize(RecordStream.Storage), out chunk))
+                {
+                    WaitBeforeNextRun();
+                    keepGoing(true);
+                    yield break;
+                }
                 if (chunk == null)
                 {
-                    // All sent, and the queue deleted it; or what's left can't be read.
-                    _queue.DiscardIfNothingToSend(session);
+                    // All sent, and the queue deleted it; or it had nothing left to read.
+                    if (_queue.CheckSendable(session) == Sendable.NotYet) WaitBeforeNextRun();
                     keepGoing(true);
                     yield break;
                 }
@@ -210,6 +225,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 }
             }
         }
+
+        /// <summary>A session that can't send yet: the next run waits, and this one moves on to the next session.</summary>
+        private void WaitBeforeNextRun() => _nextAttemptAt = _host.Now + RetryAfterOfflineSeconds;
 
         /// <summary>
         /// A try that ended with a server error. Waits before the next run, and after a few tries this launch

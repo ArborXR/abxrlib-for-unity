@@ -86,6 +86,17 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         internal bool HasBuffered => Buffers[0].Count + Buffers[1].Count + Buffers[2].Count > 0;
     }
 
+    /// <summary>What <see cref="DurableRecordQueue.CheckSendable"/> found for a sealed session.</summary>
+    internal enum Sendable
+    {
+        /// <summary>It has records to read and send.</summary>
+        Ready,
+        /// <summary>Nothing it can send yet: a record file that can't be read now.</summary>
+        NotYet,
+        /// <summary>It had nothing left to read, so it was deleted (or it was already gone).</summary>
+        Gone
+    }
+
     /// <summary>
     /// The durable queue (offline RFC, SDK section). Each session has a summary and three record streams (events and logs,
     /// telemetry, storage) in an <see cref="IQueueStore"/>: append-only files on every platform with a disk (D13).
@@ -116,6 +127,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         private long _diskBytes;
         private bool _overBudget;
         private bool _warnedWriteFailure;
+        /// <summary>Per record file, so one file that can't be read doesn't warn again each time another one can.</summary>
+        private readonly bool[] _warnedReadFailure = new bool[3];
         /// <summary>True while appends fail (a full disk), so records held in memory are capped like 3.0's lists.</summary>
         private bool _writeFailing;
         private readonly Func<int> _maxBufferedWhileWriteFails;
@@ -388,10 +401,17 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         internal StoredSession LiveSession => _live;
 
-        /// <summary>The oldest unacknowledged records of a session's stream, up to max. Null when there are none.</summary>
-        internal RecordChunk Peek(StoredSession session, RecordStream stream, int max)
+        /// <summary>
+        /// The oldest unacknowledged records of a session's stream, up to max. Null when there are none, or when a record
+        /// file couldn't be read this time (callers try again on their next send).
+        /// </summary>
+        internal RecordChunk Peek(StoredSession session, RecordStream stream, int max) => TryPeek(session, stream, max, out var chunk) ? chunk : null;
+
+        /// <summary>Peek, telling a file that couldn't be read (false) apart from nothing left to send (true, with a null chunk).</summary>
+        internal bool TryPeek(StoredSession session, RecordStream stream, int max, out RecordChunk result)
         {
-            if (max <= 0 || !_sessions.Contains(session)) return null;
+            result = null;
+            if (max <= 0 || !_sessions.Contains(session)) return true;
             if (session == _live) FlushSession(session);
             var chunk = new RecordChunk { SessionId = session.SessionId, Stream = stream };
             var end = new ChunkEnd { FileKey = session.Summary.fileKey };
@@ -400,7 +420,20 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             {
                 int room = max - chunk.Records.Count;
                 if (room <= 0) break;
-                var lines = _store.Read(session.Summary.fileKey, file, session.Summary.State(file).acked, room);
+                List<(string line, long position)> lines;
+                try { lines = _store.Read(session.Summary.fileKey, file, session.Summary.State(file).acked, room); }
+                catch (Exception ex)
+                {
+                    // Another process holds the file, or an I/O error. Thrown from here it would end the transport's send
+                    // loop, or EndSession before the session is sealed.
+                    if (!_warnedReadFailure[(int)file])
+                    {
+                        _warnedReadFailure[(int)file] = true;
+                        Logcat.Warning($"Couldn't read the offline queue ({ex.Message}). The SDK tries again on its next send.");
+                    }
+                    return false;
+                }
+                _warnedReadFailure[(int)file] = false;
                 if (lines.Count == 0) continue;
                 var part = new ChunkPart { File = file, Epoch = session.Summary.State(file).epoch };
                 foreach (var (line, position) in lines)
@@ -414,22 +447,30 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 }
                 end.Parts.Add(part);
             }
-            if (end.Parts.Count == 0) return null;
+            if (end.Parts.Count == 0) return true;
             chunk.End = end;
-            return chunk;
+            result = chunk;
+            return true;
         }
 
         /// <summary>
-        /// Deletes a sealed session that says it has records but has none to read (a summary written ahead of its data
-        /// when power was lost, or deleted records), so a replay doesn't sign it in over and over. True when deleted.
+        /// Whether a sealed session has records it can send now. One that says it has records but has none to read (a
+        /// summary written ahead of its data when power was lost, or deleted records) is deleted, so a replay doesn't sign
+        /// it in over and over. A file that can't be read says nothing about what's left, so it keeps the session for
+        /// later. The live session isn't replayed, so it's never Ready.
         /// </summary>
-        internal bool DiscardIfNothingToSend(StoredSession session)
+        internal Sendable CheckSendable(StoredSession session)
         {
-            if (!_sessions.Contains(session)) return true;
-            if (session == _live || Peek(session, RecordStream.Data, 1) != null || Peek(session, RecordStream.Storage, 1) != null) return false;
+            if (!_sessions.Contains(session)) return Sendable.Gone;
+            if (session == _live) return Sendable.NotYet;
+            foreach (var stream in new[] { RecordStream.Data, RecordStream.Storage })
+            {
+                if (!TryPeek(session, stream, 1, out var chunk)) return Sendable.NotYet;
+                if (chunk != null) return Sendable.Ready;
+            }
             Logcat.Warning($"Dropped offline session {session.SessionId}: it has no records left to read.");
             Delete(session);
-            return true;
+            return Sendable.Gone;
         }
 
         internal void MarkReplayFailed(StoredSession session)

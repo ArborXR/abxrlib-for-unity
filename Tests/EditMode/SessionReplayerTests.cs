@@ -16,6 +16,7 @@ using NUnit.Framework;
 public class SessionReplayerTests
 {
     private string _root;
+    private FaultyQueueStore _store;
     private DurableRecordQueue _queue;
     private FakeHost _host;
     private SessionReplayer _replayer;
@@ -34,7 +35,8 @@ public class SessionReplayerTests
         _root = Path.Combine(Path.GetTempPath(), "abxrlib-replay-tests", Guid.NewGuid().ToString("N"));
         _now = new DateTime(2026, 10, 29, 12, 0, 0, DateTimeKind.Utc);
         _dropped = new List<(string, AbxrObserver.DropReason)>();
-        _queue = new DurableRecordQueue(_root, () => _now, () => 30, () => 50L * 1024 * 1024);
+        _store = new FaultyQueueStore(_root);
+        _queue = new DurableRecordQueue(_store, () => _now, () => 30, () => 50L * 1024 * 1024);
         _queue.OnDropped = (s, n, r, _) => _dropped.Add((s, r));
         _queue.Load();
         _host = new FakeHost(_queue);
@@ -316,6 +318,42 @@ public class SessionReplayerTests
         Assert.AreEqual(0, _queue.PendingSessions);
     }
 
+    // ── Sessions that can't send yet ─────────────────────────
+
+    [Test]
+    public void ASessionWhoseRecordsCantBeReadYet_WaitsWithoutSigningIn()
+    {
+        Sealed("s1");
+        _store.FailReads = true; // another process holds the file
+
+        Run();
+
+        Assert.IsEmpty(_host.SignIns, "Signing in would find nothing to send.");
+        Assert.IsFalse(_replayer.ShouldRun(_host.Now), "The next run waits instead of coming round every tick.");
+        Assert.AreEqual(1, _queue.PendingSessions);
+
+        _store.FailReads = false;
+        _host.SignInResults.Enqueue(Token("t1"));
+        Assert.IsTrue(_replayer.ShouldRun(_host.Now + SessionReplayer.RetryAfterOfflineSeconds));
+        Run();
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void ARecordFileThatStopsBeingReadable_AfterTheSignIn_WaitsInsteadOfSigningInAgain()
+    {
+        Sealed("s1");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.OnSignIn = _ => _store.FailReads = true;
+
+        Run();
+
+        Assert.AreEqual(1, _host.SignIns.Count);
+        Assert.IsEmpty(_host.Uploads);
+        Assert.IsFalse(_replayer.ShouldRun(_host.Now), "The next run waits instead of signing in again next tick.");
+        Assert.AreEqual(1, _queue.PendingSessions, "Kept for the next run.");
+    }
+
     [Test]
     public void BuildPayload_MapsProductionCustomToProduction()
     {
@@ -334,6 +372,7 @@ public class SessionReplayerTests
         public readonly List<float> Waits = new List<float>();
         public string Busy;
         public bool RevokeCalled;
+        public Action<AuthPayload> OnSignIn;
         public Func<AuthTransportResult, bool> Revoked = _ => false;
 
         public FakeHost(DurableRecordQueue queue) => _queue = queue;
@@ -341,6 +380,7 @@ public class SessionReplayerTests
         public IEnumerator SignIn(AuthPayload payload, Action<AuthTransportResult> done)
         {
             SignIns.Add(payload);
+            OnSignIn?.Invoke(payload);
             done(SignInResults.Count > 0 ? SignInResults.Dequeue() : Status(500));
             yield break;
         }

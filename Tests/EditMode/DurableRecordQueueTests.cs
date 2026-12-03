@@ -456,8 +456,27 @@ public class DurableRecordQueueTests
         var session = q.SealedSessions().Single();
         File.WriteAllText(Directory.GetFiles(_root, "s-*.records.jsonl").Single(), ""); // power lost before the data hit disk
 
-        Assert.IsTrue(q.DiscardIfNothingToSend(session));
+        Assert.AreEqual(Sendable.Gone, q.CheckSendable(session));
         Assert.AreEqual(0, q.PendingSessions);
+    }
+
+    [Test]
+    public void ARecordFileThatCantBeRead_SendsNothingForNow_AndKeepsTheSession()
+    {
+        var store = new FaultyQueueStore(_root);
+        var q = NewQueue(store);
+        q.SaveSignIn(SignIn("s"));
+        q.Add("s", Event("a"));
+        store.FailReads = true; // another process holds the file
+
+        Assert.IsNull(q.PeekLive(RecordStream.Data, 10), "The live send waits instead of throwing out of the send loop.");
+        q.SealLive();
+        var session = q.SealedSessions().Single();
+        Assert.IsNull(q.Peek(session, RecordStream.Data, 10));
+        Assert.AreEqual(Sendable.NotYet, q.CheckSendable(session), "A read error says nothing about what's left to send.");
+
+        store.FailReads = false;
+        CollectionAssert.AreEqual(new[] { "a" }, DrainData(q, session, 10));
     }
 
     [Test]
@@ -712,9 +731,9 @@ public class DurableRecordQueueTests
 }
 
 /// <summary>
-/// The file store with failures a test switches on: summaries that can't be read, summary writes that fail, truncates
-/// that fail, or a kill at the truncate, after which that call and every later write fail, since nothing more reaches
-/// the disk.
+/// The file store with failures a test switches on: summaries or record files that can't be read, summary writes that
+/// fail, truncates that fail, or a kill at the truncate, after which that call and every later write fail, since
+/// nothing more reaches the disk.
 /// </summary>
 internal sealed class FaultyQueueStore : IQueueStore
 {
@@ -722,6 +741,7 @@ internal sealed class FaultyQueueStore : IQueueStore
     private bool _killed;
 
     public bool FailSummaryReads;
+    public bool FailReads;
     public bool FailSummaryWrites;
     public bool FailTruncates;
     public bool KillAtTruncate;
@@ -750,7 +770,8 @@ internal sealed class FaultyQueueStore : IQueueStore
         _files.Append(key, lines, committed);
     }
 
-    public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) => _files.Read(key, file, after, max);
+    public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) =>
+        FailReads ? throw new IOException("Sharing violation (simulated).") : _files.Read(key, file, after, max);
 
     public long WriteSummary(string key, string json, bool durable)
     {
