@@ -348,6 +348,24 @@ public class DurableRecordQueueTests
     }
 
     [Test]
+    public void Load_KeepsASessionWhoseSummaryCantBeRead_ForALaterLaunch()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        q.Add("s", Event("a"));
+        q.SealLive();
+
+        // Another process holds the summary at this launch.
+        var locked = NewQueue(new FaultyQueueStore(_root) { FailSummaryReads = true });
+        Assert.AreEqual(0, locked.PendingSessions);
+
+        var later = NewQueue();
+        Assert.AreEqual("s", later.SealedSessions().Single().SessionId);
+        Assert.AreEqual(1, later.PendingRecords);
+        Assert.IsEmpty(_dropped);
+    }
+
+    [Test]
     public void Load_DeletesRecordFilesWithNoSummary()
     {
         Directory.CreateDirectory(_root);
@@ -694,14 +712,16 @@ public class DurableRecordQueueTests
 }
 
 /// <summary>
-/// The file store with failures a test switches on: summary writes that fail, truncates that fail, or a kill at the
-/// truncate, after which that call and every later write fail, since nothing more reaches the disk.
+/// The file store with failures a test switches on: summaries that can't be read, summary writes that fail, truncates
+/// that fail, or a kill at the truncate, after which that call and every later write fail, since nothing more reaches
+/// the disk.
 /// </summary>
 internal sealed class FaultyQueueStore : IQueueStore
 {
     private readonly FileQueueStore _files;
     private bool _killed;
 
+    public bool FailSummaryReads;
     public bool FailSummaryWrites;
     public bool FailTruncates;
     public bool KillAtTruncate;
@@ -713,7 +733,8 @@ internal sealed class FaultyQueueStore : IQueueStore
         if (_killed) throw new IOException("The app was killed (simulated).");
     }
 
-    public List<(string key, string json)> ReadSummaries() => _files.ReadSummaries();
+    public List<(string key, string json)> ReadSummaries() =>
+        FailSummaryReads ? _files.ReadSummaries().Select(s => (s.key, (string)null)).ToList() : _files.ReadSummaries();
 
     public void DeleteOrphans()
     {

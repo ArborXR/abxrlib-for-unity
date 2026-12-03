@@ -13,7 +13,10 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     /// </summary>
     internal interface IQueueStore
     {
-        /// <summary>Every stored session's key and summary JSON, after the store's own recovery from a write the app was killed in.</summary>
+        /// <summary>
+        /// Every stored session's key and summary JSON, after the store's own recovery from a write the app was killed in.
+        /// The JSON is null when the summary couldn't be read.
+        /// </summary>
         List<(string key, string json)> ReadSummaries();
 
         /// <summary>Deletes records that belong to no stored session.</summary>

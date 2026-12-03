@@ -164,6 +164,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             {
                 foreach (var (key, json) in _store.ReadSummaries())
                 {
+                    // The file couldn't be read this launch (another process holds it, an I/O error). That says nothing
+                    // about its contents, so the session waits for a later launch instead of being deleted.
+                    if (json == null) continue;
                     SessionSummary summary = null;
                     try
                     {
