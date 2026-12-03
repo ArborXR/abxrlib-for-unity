@@ -24,7 +24,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     [Serializable]
     internal sealed class QueueFileState
     {
-        /// <summary>Position (a byte offset in a file, a row id in SQLite) up to which every record has been accepted or permanently refused.</summary>
+        /// <summary>Position (a byte offset in the stream's file) up to which every record has been accepted or permanently refused.</summary>
         public long acked;
         /// <summary>Records written and records acknowledged, for upload status.</summary>
         public int count;
@@ -88,8 +88,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
     /// <summary>
     /// The durable queue (offline RFC, SDK section). Each session has a summary and three record streams (events and logs,
-    /// telemetry, storage) in an <see cref="IQueueStore"/>: SQLite on Android headsets, append-only files on desktop and in
-    /// the Editor (D13). Records are buffered in memory and written once per transport tick; the backend's answers move a
+    /// telemetry, storage) in an <see cref="IQueueStore"/>: append-only files on every platform with a disk (D13).
+    /// Records are buffered in memory and written once per transport tick; the backend's answers move a
     /// position per stream, and a sealed session is deleted once every stream is acknowledged. Start-up reads only the
     /// summaries; records are read back a chunk at a time when sent. Main thread only.
     /// </summary>
@@ -97,8 +97,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     {
         internal const int MaxFailedReplays = 3;
         /// <summary>
-        /// Largest record the queue keeps, in UTF-16 characters (about the same in bytes for this JSON). One SQLite query
-        /// result has to fit Android's 2 MB CursorWindow, so a record never comes near it.
+        /// Largest record the queue keeps, in UTF-16 characters (about the same in bytes for this JSON), so one record
+        /// can't make an upload request huge.
         /// </summary>
         internal const int MaxRecordChars = 512 * 1024;
 
@@ -294,8 +294,6 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 state.acked = Math.Max(state.acked, part.Positions[part.Positions.Count - 1]);
                 state.ackedCount = Math.Min(state.count, state.ackedCount + newlyAcked);
                 session.SummaryDirty = true;
-                try { _diskBytes -= _store.Acknowledged(session.Summary.fileKey, part.File, state.acked); }
-                catch (Exception ex) { Logcat.Debug($"Couldn't remove acknowledged offline records: {ex.Message}"); }
             }
             if (session == _live) CompactLive();
             WriteSummaryIfDirty(session);
@@ -504,19 +502,13 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             var summary = session.Summary;
             try
             {
-                // The summary as it reads once the records are in, for a store that writes both at once (SQLite).
-                foreach (QueueFile f in Enum.GetValues(typeof(QueueFile))) summary.State(f).count += session.Buffered(f);
-                string summaryAfter = JsonConvert.SerializeObject(summary);
-                foreach (QueueFile f in Enum.GetValues(typeof(QueueFile))) summary.State(f).count -= session.Buffered(f);
-
-                bool summaryWritten = _store.Append(summary.fileKey, session.Buffers, summaryAfter, (f, bytes) =>
+                _store.Append(summary.fileKey, session.Buffers, (f, bytes) =>
                 {
                     _diskBytes += bytes;
                     summary.State(f).count += session.Buffered(f);
                     session.Buffers[(int)f].Clear();
                     session.SummaryDirty = true;
                 });
-                if (summaryWritten) session.SummaryDirty = false;
                 _warnedWriteFailure = false;
                 _writeFailing = false;
             }

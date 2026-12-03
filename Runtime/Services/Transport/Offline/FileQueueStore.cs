@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 namespace AbxrLib.Runtime.Services.Transport.Offline
 {
     /// <summary>
-    /// The durable queue's store on desktop and in the Editor (offline RFC D13): per session a summary file plus three
+    /// The durable queue's store on every platform with a disk (offline RFC D13): per session a summary file plus three
     /// append-only JSON-lines files under one folder. Positions are byte offsets, so a line's position is the offset just
     /// past it. A last line with no newline (torn by a kill) isn't read.
     /// </summary>
@@ -58,7 +58,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         public int CountAfter(string key, QueueFile file, long after) => CountLines(FilePath(key, file), after);
 
-        public bool Append(string key, IReadOnlyList<string>[] lines, string summaryJson, Action<QueueFile, long> committed)
+        public void Append(string key, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
         {
             Directory.CreateDirectory(_root);
             foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
@@ -84,7 +84,6 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 }
                 committed(f, bytes.Length);
             }
-            return false;
         }
 
         public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) => ReadLines(FilePath(key, file), after, max);
@@ -121,8 +120,6 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 throw;
             }
         }
-
-        public long Acknowledged(string key, QueueFile file, long through) => 0; // lines stay until the file is compacted
 
         public long TryCompact(string key, QueueFile file, long acked)
         {
