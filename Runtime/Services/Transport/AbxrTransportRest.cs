@@ -57,7 +57,10 @@ namespace AbxrLib.Runtime.Services.Transport
         private const string ConfigPath = "/v1/storage/config";
         private const string DataPath = "/v1/collect/data";
         private const string StoragePath = "/v1/storage";
-        /// <summary>How long quit (or EndSession) may block sending the live session before the rest is left for replay.</summary>
+        /// <summary>
+        /// After this long, quit (or EndSession) starts no more chunks of the live session, and the rest is left for replay.
+        /// A chunk already sent still waits for its answer, up to requestTimeoutSeconds.
+        /// </summary>
         private const float QuitFlushBudgetSeconds = 3f;
         private static readonly WaitForSeconds WaitQuarterSecond = new WaitForSeconds(0.25f);
         private readonly WaitForSecondsRealtime WaitQuarterSecondRealtime = new WaitForSecondsRealtime(0.25f);
@@ -514,8 +517,9 @@ namespace AbxrLib.Runtime.Services.Transport
 
         /// <summary>
         /// Sends the live session synchronously, chunk by chunk, on quit and EndSession, while its token still works: the
-        /// tick may never run again. Stops at the first failure or after a few seconds; what's left is sealed with the
-        /// session and replayed once online.
+        /// tick may never run again. Stops at the first failure, or starts no more chunks after QuitFlushBudgetSeconds (a
+        /// chunk already sent can block until requestTimeoutSeconds); what's left is sealed with the session and replayed
+        /// once online.
         /// </summary>
         private void FlushLiveSync()
         {
