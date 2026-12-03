@@ -480,6 +480,24 @@ public class DurableRecordQueueTests
     }
 
     [Test]
+    public void ASealedSessionWithRecordsStillInMemory_IsntDiscarded()
+    {
+        var store = new FaultyQueueStore(_root);
+        var q = NewQueue(store);
+        q.SaveSignIn(SignIn("s"));
+        store.FailAppends = true; // a full disk
+        q.Add("s", Event("a"));
+        q.SealLive();
+        var session = q.SealedSessions().Single();
+
+        Assert.AreEqual(Sendable.NotYet, q.CheckSendable(session), "Its records are waiting to be written.");
+
+        store.FailAppends = false;
+        q.Flush();
+        CollectionAssert.AreEqual(new[] { "a" }, DrainData(q, session, 10));
+    }
+
+    [Test]
     public void Ack_OfTheLastRecords_DeletesASealedSession()
     {
         var q = NewQueue();
@@ -731,9 +749,9 @@ public class DurableRecordQueueTests
 }
 
 /// <summary>
-/// The file store with failures a test switches on: summaries or record files that can't be read, summary writes that
-/// fail, truncates that fail, or a kill at the truncate, after which that call and every later write fail, since
-/// nothing more reaches the disk.
+/// The file store with failures a test switches on: summaries or record files that can't be read, appends or summary
+/// writes that fail, truncates that fail, or a kill at the truncate, after which that call and every later write fail,
+/// since nothing more reaches the disk.
 /// </summary>
 internal sealed class FaultyQueueStore : IQueueStore
 {
@@ -742,6 +760,7 @@ internal sealed class FaultyQueueStore : IQueueStore
 
     public bool FailSummaryReads;
     public bool FailReads;
+    public bool FailAppends;
     public bool FailSummaryWrites;
     public bool FailTruncates;
     public bool KillAtTruncate;
@@ -767,6 +786,7 @@ internal sealed class FaultyQueueStore : IQueueStore
     public void Append(string key, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
     {
         ThrowIfKilled();
+        if (FailAppends) throw new IOException("No space left on device (simulated).");
         _files.Append(key, lines, committed);
     }
 

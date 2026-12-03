@@ -340,6 +340,26 @@ public class SessionReplayerTests
     }
 
     [Test]
+    public void ASessionWithRecordsStillInMemory_WaitsWithoutSigningIn()
+    {
+        _store.FailAppends = true; // a full disk when the session was sealed
+        Sealed("s1");
+
+        Run();
+
+        Assert.IsEmpty(_host.SignIns, "Signing in would find nothing to send.");
+        Assert.IsFalse(_replayer.ShouldRun(_host.Now), "The next run waits instead of coming round every tick.");
+        Assert.AreEqual(1, _queue.PendingSessions, "Kept until its records are written.");
+
+        _store.FailAppends = false;
+        _queue.Flush();
+        _host.SignInResults.Enqueue(Token("t1"));
+        Run();
+        Assert.AreEqual("s1-event", ((EventPayload)_host.Uploads.Single().chunk.Records[0].Payload).name);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
     public void ARecordFileThatStopsBeingReadable_AfterTheSignIn_WaitsInsteadOfSigningInAgain()
     {
         Sealed("s1");

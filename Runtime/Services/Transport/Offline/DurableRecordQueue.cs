@@ -91,7 +91,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     {
         /// <summary>It has records to read and send.</summary>
         Ready,
-        /// <summary>Nothing it can send yet: a record file that can't be read now.</summary>
+        /// <summary>Nothing it can send yet: records still in memory (a write that failed), or a record file that can't be read now.</summary>
         NotYet,
         /// <summary>It had nothing left to read, so it was deleted (or it was already gone).</summary>
         Gone
@@ -456,13 +456,13 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>
         /// Whether a sealed session has records it can send now. One that says it has records but has none to read (a
         /// summary written ahead of its data when power was lost, or deleted records) is deleted, so a replay doesn't sign
-        /// it in over and over. A file that can't be read says nothing about what's left, so it keeps the session for
-        /// later. The live session isn't replayed, so it's never Ready.
+        /// it in over and over. Records still in memory, or a file that can't be read, keep the session for later. The
+        /// live session isn't replayed, so it's never Ready.
         /// </summary>
         internal Sendable CheckSendable(StoredSession session)
         {
             if (!_sessions.Contains(session)) return Sendable.Gone;
-            if (session == _live) return Sendable.NotYet;
+            if (session == _live || session.HasBuffered) return Sendable.NotYet;
             foreach (var stream in new[] { RecordStream.Data, RecordStream.Storage })
             {
                 if (!TryPeek(session, stream, 1, out var chunk)) return Sendable.NotYet;
