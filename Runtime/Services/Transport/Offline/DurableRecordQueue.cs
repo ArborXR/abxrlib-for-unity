@@ -101,6 +101,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// record well under a read's byte cap (<see cref="FileQueueStore.MaxReadBytes"/>), so a chunk holds more than one.
         /// </summary>
         internal const int MaxRecordChars = 512 * 1024;
+        /// <summary>A live stream the backend has answered for in full is emptied once it reaches this size, so a long online session doesn't grow on disk.</summary>
+        internal const long CompactAtBytes = 256 * 1024;
 
         private readonly IQueueStore _store;
         private readonly Func<DateTime> _utcNow;
@@ -525,22 +527,37 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             WriteSummaryIfDirty(session);
         }
 
-        /// <summary>Empties a live stream the backend has answered for in full once it's large, so a long online session doesn't grow on disk.</summary>
+        /// <summary>
+        /// Empties a live stream the backend has answered for in full once it's large, so a long online session doesn't
+        /// grow on disk. The reset summary is written before the file is emptied. If that write fails the file stays as it
+        /// is, and if the app dies between the two, the next launch resends records the backend already has (it drops
+        /// duplicates by record ID). Emptying first could leave a summary pointing past the end of the file, and Load would
+        /// then take records appended since for sent.
+        /// </summary>
         private void CompactLive()
         {
             foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
             {
                 if (_live.Buffered(f) > 0) continue;
                 var state = _live.Summary.State(f);
-                try
+                string key = _live.Summary.fileKey;
+                if (state.acked < CompactAtBytes || _store.StreamSize(key, f) != state.acked) continue;
+                var before = (state.acked, state.count, state.ackedCount, state.epoch);
+                state.Reset();
+                _live.SummaryDirty = true;
+                if (!WriteSummaryIfDirty(_live, durable: true))
                 {
-                    long freed = _store.TryCompact(_live.Summary.fileKey, f, state.acked);
-                    if (freed < 0) continue;
-                    _diskBytes -= freed;
-                    state.Reset();
-                    _live.SummaryDirty = true;
+                    (state.acked, state.count, state.ackedCount, state.epoch) = before;
+                    continue;
                 }
-                catch (Exception ex) { Logcat.Debug($"Couldn't compact an offline queue stream: {ex.Message}"); }
+                try { _diskBytes -= _store.Truncate(key, f); }
+                catch (Exception ex)
+                {
+                    // The file still holds what the new summary says is gone, so the old state goes back and is written again.
+                    (state.acked, state.count, state.ackedCount, state.epoch) = before;
+                    _live.SummaryDirty = true;
+                    Logcat.Debug($"Couldn't compact an offline queue stream: {ex.Message}");
+                }
             }
         }
 
@@ -593,14 +610,18 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             if (_diskBytes < 0) _diskBytes = 0;
         }
 
-        /// <summary>Writes the summary when it changed. durable forces it to the device first (sealing), which costs milliseconds, so routine writes skip it: Load recounts the records.</summary>
-        private void WriteSummaryIfDirty(StoredSession session, bool durable = false)
+        /// <summary>
+        /// Writes the summary when it changed. durable forces it to the device first (sealing, compaction), which costs
+        /// milliseconds, so routine writes skip it: Load recounts the records. False when the write failed.
+        /// </summary>
+        private bool WriteSummaryIfDirty(StoredSession session, bool durable = false)
         {
-            if (!session.SummaryDirty || !_sessions.Contains(session)) return;
+            if (!session.SummaryDirty || !_sessions.Contains(session)) return true;
             try
             {
                 _diskBytes += _store.WriteSummary(session.Summary.fileKey, JsonConvert.SerializeObject(session.Summary), durable);
                 session.SummaryDirty = false;
+                return true;
             }
             catch (Exception ex)
             {
@@ -609,6 +630,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     _warnedWriteFailure = true;
                     Logcat.Warning($"Couldn't write an offline session summary ({ex.Message}). The SDK tries again.");
                 }
+                return false;
             }
         }
 

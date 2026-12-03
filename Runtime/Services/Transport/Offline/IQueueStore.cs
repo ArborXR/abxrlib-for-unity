@@ -31,11 +31,11 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>Up to max records after a position, each with its own position, oldest first.</summary>
         List<(string line, long position)> Read(string key, QueueFile file, long after, int max);
 
-        /// <summary>Writes a session's summary. durable forces it to the device first (sealing). Returns the change in bytes stored.</summary>
+        /// <summary>Writes a session's summary. durable forces it to the device first (sealing, compaction). Returns the change in bytes stored.</summary>
         long WriteSummary(string key, string json, bool durable);
 
-        /// <summary>Empties a fully acknowledged stream once it's large. Returns the bytes freed, or -1 when nothing changed.</summary>
-        long TryCompact(string key, QueueFile file, long acked);
+        /// <summary>Empties a stream the backend has answered for in full (live compaction). Returns the bytes freed; throws when it couldn't.</summary>
+        long Truncate(string key, QueueFile file);
 
         /// <summary>Deletes one stream of a session (the disk budget drops telemetry first). Returns the bytes freed.</summary>
         long DeleteStream(string key, QueueFile file);

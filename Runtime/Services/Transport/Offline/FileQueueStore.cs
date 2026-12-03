@@ -15,8 +15,6 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     /// </summary>
     internal sealed class FileQueueStore : IQueueStore
     {
-        /// <summary>A stream that's been fully acknowledged is emptied once it reaches this size, so a long session online doesn't grow on disk.</summary>
-        internal const long CompactAtBytes = 256 * 1024;
         /// <summary>
         /// Most bytes one read returns, so a large chunk size (dataEntriesPerSendAttempt goes up to 1,000) can't build an
         /// oversized request. A record bigger than this is still read on its own.
@@ -126,12 +124,10 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
         }
 
-        public long TryCompact(string key, QueueFile file, long acked)
+        public long Truncate(string key, QueueFile file)
         {
-            if (acked < CompactAtBytes) return -1;
             string path = FilePath(key, file);
             long length = FileLength(path);
-            if (length != acked) return -1;
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) fs.SetLength(0);
             return length;
         }
