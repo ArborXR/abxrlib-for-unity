@@ -1169,16 +1169,13 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
     {
         // The backend never answers a legacy credential with another org; a different one here shows which value is sent.
         var transport = Start(pairedAs: null, SignedInTo(SignedInOrgId));
-        var auth = LegacyAuth(orgId: LegacyOrgId, authSecret: "secret", buildType: "development");
-        auth.authMechanism = null; // from the org's config, so the sign-in is cached for an offline launch
-        SetRuntimeAuth(auth);
+        SetRuntimeAuth(LegacyAuth(orgId: LegacyOrgId, authSecret: "secret", buildType: "development"));
         ModifyConfig("orgID", ""); // a configured one would be sent instead, hiding what this checks
-        transport.ConfigJson = NoneConfig;
         Abxr.StartAuthentication();
         yield return WaitFor(() => _reports.Count > 0, 5f);
         Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+        Assert.AreEqual("", Abxr.GetCredentialOrgId(), "Credentials are built without the sign-in's org.");
 
-        // The next attempt clears the response first, but GetOrgId() still answers from the cache while it builds the request.
         Abxr.StartAuthentication();
         yield return WaitFor(() => _reports.Count > 1, 5f);
 
