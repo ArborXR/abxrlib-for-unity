@@ -7,7 +7,7 @@ using Newtonsoft.Json;
 
 namespace AbxrLib.Runtime.Services.Transport
 {
-    /// <summary>What the SDK remembers of an org's config for this app, so an offline launch behaves as the last online one did.</summary>
+    /// <summary>What the SDK remembers of an org's config and sign-in for this app, so an offline launch behaves as the last online one did.</summary>
     [Serializable]
     internal sealed class CachedOrgSettings
     {
@@ -15,6 +15,8 @@ namespace AbxrLib.Runtime.Services.Transport
         public AuthMechanism authMechanism;
         /// <summary>The org's automatic telemetry setting from the last config (offline RFC D4). Null when the config didn't say.</summary>
         public bool? automaticTelemetry;
+        /// <summary>The org ID the last online sign-in returned (SDK-106), for Abxr.GetOrgId() offline. Null when it returned none.</summary>
+        public string orgId;
     }
 
     /// <summary>

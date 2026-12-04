@@ -1146,6 +1146,28 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId());
     }
 
+    [UnityTest]
+    public IEnumerator TheSignInsOrgId_IsNotSentOnTheNextSignIn()
+    {
+        // The backend never answers a legacy credential with another org; a different one here shows which value is sent.
+        var transport = Start(pairedAs: null, SignedInTo(SignedInOrgId));
+        var auth = LegacyAuth(orgId: LegacyOrgId, authSecret: "secret", buildType: "development");
+        auth.authMechanism = null; // from the org's config, so the sign-in is cached for an offline launch
+        SetRuntimeAuth(auth);
+        transport.ConfigJson = "{\"authMechanism\":{\"type\":\"none\"}}";
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        // The next attempt clears the response first, but GetOrgId() still answers from the cache while it builds the request.
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+
+        Assert.IsTrue(_reports[1].success);
+        Assert.AreEqual(2, transport.AuthCalls);
+        Assert.AreEqual(LegacyOrgId, transport.LastPayload.orgId, "What a sign-in returns never becomes what the next one sends.");
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private static List<string> PendingEventNames() =>

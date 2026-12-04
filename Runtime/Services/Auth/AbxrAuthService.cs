@@ -228,10 +228,20 @@ namespace AbxrLib.Runtime.Services.Auth
         private Dictionary<string, string> _offlineUserData;
 
         /// <summary>
-        /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Null when it returned none, as a
-        /// backend from before SDK-100 does.
+        /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until one does, the one the last
+        /// online sign-in as this identity returned, so an offline launch has it too. Null when neither has one, as with a
+        /// backend from before SDK-100.
         /// </summary>
-        internal string SignInOrgId => string.IsNullOrEmpty(ResponseData?.OrgId) ? null : ResponseData.OrgId;
+        internal string SignInOrgId
+        {
+            get
+            {
+                string orgId = ResponseData?.OrgId;
+                if (!string.IsNullOrEmpty(orgId)) return orgId;
+                string cached = _offlineSettings?.Get(_identityKey)?.orgId;
+                return string.IsNullOrEmpty(cached) ? null : cached;
+            }
+        }
 
         /// <summary>The App Token a pairing redeem proves the build with. Empty in legacy (app id) mode, which can't pair.</summary>
         internal string AppTokenForPairing => _runtimeAuth.useAppTokens ? _runtimeAuth.appToken ?? "" : "";
@@ -1337,7 +1347,8 @@ namespace AbxrLib.Runtime.Services.Auth
                             _offlineSettings?.Save(_identityKey, new CachedOrgSettings
                             {
                                 authMechanism = new AuthMechanism { type = _authMechanism.type, prompt = _authMechanism.prompt, domain = _authMechanism.domain },
-                                automaticTelemetry = config.enableAutomaticTelemetry
+                                automaticTelemetry = config.enableAutomaticTelemetry,
+                                orgId = string.IsNullOrEmpty(ResponseData?.OrgId) ? null : ResponseData.OrgId
                             });
                         string authType = _authMechanism?.type ?? "";
                         if (!string.IsNullOrEmpty(authType) && !string.Equals(authType, "none", StringComparison.OrdinalIgnoreCase))

@@ -1065,8 +1065,8 @@ public static partial class Abxr
 	/// <summary>
 	///   Gets the UUID of the organization where the device is assigned. Organizations are created in the
 	///   ArborXR Web Portal. A value set with SetOrgId() comes first, then the ArborXR client's. Without the client, as on a
-	///   headset paired with a passcode, it's the organization the app signed in to, once it has signed in. Before that,
-	///   the Org ID in the configuration, if any.
+	///   headset paired with a passcode, it's the organization the app signed in to, once it has signed in; after an
+	///   offline sign-in, the one its last online sign-in returned. Before that, the Org ID in the configuration, if any.
 	/// </summary>
 	/// <returns>UUID is provided as a string. Empty when nothing supplies one.</returns>
 	public static string GetOrgId() => X?.GetOrgId();
