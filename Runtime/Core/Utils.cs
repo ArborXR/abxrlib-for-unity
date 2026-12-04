@@ -809,6 +809,27 @@ namespace AbxrLib.Runtime.Core
         }
 
         /// <summary>
+        /// Removes an extra from the current activity's intent, so a later <see cref="GetAndroidIntentParam"/> doesn't
+        /// return it again. Unity replaces that intent with each new one it's launched with (onNewIntent).
+        /// </summary>
+        public static void RemoveAndroidIntentParam(string key)
+        {
+    #if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
+                using var intent = activity.Call<AndroidJavaObject>("getIntent");
+                intent.Call("removeExtra", key);
+            }
+            catch (System.Exception ex)
+            {
+                Logcat.Warning($"Failed to remove Android intent parameter '{key}': {ex.Message}");
+            }
+    #endif
+        }
+
+        /// <summary>
         /// Get Android manifest metadata value by key
         /// Reads metadata from AndroidManifest.xml using ApplicationInfo
         /// </summary>
@@ -856,7 +877,12 @@ namespace AbxrLib.Runtime.Core
             return "";
         }
     
-        public static long GetUnityTime() => (long)(Time.time * 1000f) + AbxrSubsystem.StartTimeMs;
+        /// <summary>
+        /// The time a record is stamped with: the device's UTC clock, in Unix milliseconds.
+        /// Despite the name it is not Unity's game clock (<c>Time.time</c>), which stops while the app is paused
+        /// or <c>Time.timeScale</c> is 0, so records made after a headset slept were stamped in the past (SDK-97).
+        /// </summary>
+        public static long GetUnityTime() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         /// <summary>
         /// Convert raw module dictionaries to typed ModuleData objects.

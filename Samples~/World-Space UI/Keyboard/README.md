@@ -65,7 +65,7 @@ KeyboardHandler.SetPrompt("Please enter your credentials");
 KeyboardHandler.Destroy();
 ```
 
-Keyboards and PIN pads survive scene loads, so a sign-in or pairing prompt stays open while the app changes scenes. A keyboard your code creates stays too, until you call `KeyboardHandler.Destroy()`. The new scene needs its own `EventSystem` (and an XR UI input module for rays) for the keyboard to take input.
+Keyboards and PIN pads survive scene loads, so a sign-in or pairing prompt stays open while the app changes scenes. A keyboard your code creates stays too, until you call `KeyboardHandler.Destroy()`. On a flat screen, if the new scene has no `EventSystem`, AbxrLib adds one when the prompt opens. On a headset, the new scene's rig must supply one with an XR UI input module for rays.
 
 ### Keyboard Events
 
@@ -177,9 +177,9 @@ config.uiHorizontalOffset = 0.2f;
 The keyboard system automatically integrates with AbxrLib's authentication flow:
 
 ```csharp
-// Authentication automatically creates appropriate keyboards
-Abxr.Authenticate("username", "password");        // Full keyboard
-Abxr.Authenticate("assessmentPin", "123456");     // PIN pad
+// Authentication opens the keyboard it needs. The backend chooses the input type:
+// "text" and "email" open the full keyboard, "assessmentPin" opens the PIN pad.
+Abxr.StartAuthentication();
 ```
 
 ## Analytics Integration
@@ -227,9 +227,8 @@ For non-authentication messages (like exit polls, notifications, etc.), you can 
 GameObject panelPrefab = Resources.Load<GameObject>("Prefabs/AbxrDarkPanelWithText");
 GameObject panelInstance = Instantiate(panelPrefab);
 
-// Set custom message text
-TextMeshProUGUI panelText = panelInstance.GetComponentInChildren<TextMeshProUGUI>();
-panelText.text = "Your custom message here";
+// Set custom message text. The panel has other labels (its "ArborXR" header), so go through PanelMessage.
+panelInstance.GetComponent<PanelMessage>().Text = "Your custom message here";
 ```
 
 This approach allows you to:

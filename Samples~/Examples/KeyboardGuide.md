@@ -159,12 +159,9 @@ public class CustomKeyboardHandler : MonoBehaviour
 The keyboard system is designed to work seamlessly with AbxrLib's authentication system:
 
 ```csharp
-// The authentication system automatically creates appropriate keyboards
-// Full keyboard for text input
-Abxr.Authenticate("username", "password");
-
-// PIN pad for assessment PINs
-Abxr.Authenticate("pin", "123456");
+// Authentication opens the keyboard it needs. The backend chooses the input type:
+// "text" and "email" open the full keyboard, "assessmentPin" opens the PIN pad.
+Abxr.StartAuthentication();
 ```
 
 ## Panel Structure
@@ -194,9 +191,8 @@ For non-authentication messages (like exit polls, notifications, etc.), you can 
 GameObject panelPrefab = Resources.Load<GameObject>("Prefabs/AbxrDarkPanelWithText");
 GameObject panelInstance = Instantiate(panelPrefab);
 
-// Set custom message text
-TextMeshProUGUI panelText = panelInstance.GetComponentInChildren<TextMeshProUGUI>();
-panelText.text = "Your custom message here";
+// Set custom message text. The panel has other labels (its "ArborXR" header), so go through PanelMessage.
+panelInstance.GetComponent<PanelMessage>().Text = "Your custom message here";
 ```
 
 This approach allows you to:

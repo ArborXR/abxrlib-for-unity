@@ -92,6 +92,21 @@ namespace AbxrLib.Runtime.Types
             !string.IsNullOrEmpty(orgToken) || (!string.IsNullOrEmpty(orgId) && !string.IsNullOrEmpty(authSecret));
 
         /// <summary>
+        /// Development only (SDK-85): when no source supplied an org credential, the App Token is the Organization Token.
+        /// lib-backend accepts an App Token as the Organization Token of the org that owns the app, so an App Token alone
+        /// signs in from the Editor or a test build. Call after every other source (the ArborXR client, config,
+        /// SetOrgId/SetAuthSecret, the org_token intent or URL parameter) has been applied, since each of them wins.
+        /// True when the App Token took over, so the caller can say so.
+        /// </summary>
+        internal bool UseAppTokenAsOrgTokenInDevelopment()
+        {
+            if (!useAppTokens || buildType != "development" || HasOrgCredential() || string.IsNullOrEmpty(appToken))
+                return false;
+            orgToken = appToken;
+            return true;
+        }
+
+        /// <summary>
         /// Shared auth-field validation used by both Configuration.IsValid() and RuntimeAuthConfig.IsValid().
         /// Returns null if valid, or a short error message (e.g. "App identification not set."). Configuration prefixes with "Authentication error: " when setting LastValidationErrorMessage.
         /// </summary>
@@ -239,6 +254,13 @@ namespace AbxrLib.Runtime.Types
         public string PackageName;
         /// <summary>When set in auth_handoff payload, the app that receives it should call LaunchAppWithAuthHandoff(this value) when assessment completes (return-to-launcher flow). Cleared after use.</summary>
         public string ReturnToPackage;
+        /// <summary>Auth handoff only: when the handed-over token expires, in Unix milliseconds (GetHandoffJson writes it). Null when absent.</summary>
+        public long? TokenExpirationMs;
+        /// <summary>
+        /// Auth handoff only: the launcher's session, which every app it reaches sends on unchanged (GetHandoffJson writes it),
+        /// so a launcher still running when its session comes back keeps it. Null from an SDK before 3.0.
+        /// </summary>
+        public string SessionId;
         public List<ModuleData> Modules;
         /// <summary>Paired mode (INS-511): the paired device's current name, so a rename in the Portal reaches the SDK. Null when the instance has none.</summary>
         public string DeviceName;

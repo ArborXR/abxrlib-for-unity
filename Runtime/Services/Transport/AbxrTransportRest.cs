@@ -163,7 +163,7 @@ namespace AbxrLib.Runtime.Services.Transport
 
         private static readonly JsonSerializerSettings AuthPayloadSerializeSettings = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
 
-        public IEnumerator AuthRequestCoroutine(AuthPayload payload, Action<AuthTransportResult> onComplete)
+        public IEnumerator AuthRequestCoroutine(AuthPayload payload, Func<bool> stillCurrent, Action<AuthTransportResult> onComplete)
         {
             string url = RestUri(AuthPath).ToString();
             string json = JsonConvert.SerializeObject(payload, AuthPayloadSerializeSettings);
@@ -204,6 +204,13 @@ namespace AbxrLib.Runtime.Services.Transport
             int retryAfter = responseCode == 429 ? Utils.ParseRetryAfter(retryAfterHeader, DateTime.UtcNow) : 0;
             return new AuthTransportResult(success, response, isAuthRejectedByApi, responseCode, networkError, retryAfter,
                 networkError ? null : Utils.ParseHttpDate(dateHeader));
+        }
+
+        /// <summary>REST sends the handed-over token with each request, so there is nothing to set up.</summary>
+        public IEnumerator ApplyAuthHandoffCoroutine(string sessionJson, Func<bool> stillCurrent, Action<bool, string> onComplete)
+        {
+            onComplete?.Invoke(true, null);
+            yield break;
         }
 
         public IEnumerator GetConfigCoroutine(Action<bool, string> onComplete)
@@ -902,7 +909,8 @@ namespace AbxrLib.Runtime.Services.Transport
 
             internal ReplayHost(AbxrTransportRest transport) => _transport = transport;
 
-            public IEnumerator SignIn(AuthPayload payload, Action<AuthTransportResult> done) => _transport.AuthRequestCoroutine(payload, done);
+            // stillCurrent only matters to the service transport's rebind wait. The replayer checks its own run after sign-in.
+            public IEnumerator SignIn(AuthPayload payload, Action<AuthTransportResult> done) => _transport.AuthRequestCoroutine(payload, () => true, done);
 
             public IEnumerator Upload(RecordChunk chunk, string token, string secret, Action<ChunkResult> done)
             {
