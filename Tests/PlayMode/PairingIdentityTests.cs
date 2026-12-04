@@ -1174,7 +1174,8 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         var auth = LegacyAuth(orgId: LegacyOrgId, authSecret: "secret", buildType: "development");
         auth.authMechanism = null; // from the org's config, so the sign-in is cached for an offline launch
         SetRuntimeAuth(auth);
-        transport.ConfigJson = "{\"authMechanism\":{\"type\":\"none\"}}";
+        ModifyConfig("orgID", ""); // a configured one would be sent instead, hiding what this checks
+        transport.ConfigJson = NoneConfig;
         Abxr.StartAuthentication();
         yield return WaitFor(() => _reports.Count > 0, 5f);
         Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
