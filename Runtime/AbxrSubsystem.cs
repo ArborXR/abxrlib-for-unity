@@ -1504,9 +1504,33 @@ internal void StartNewSession()
 			_authService?.SetRuntimeAuthDeviceId(deviceId);
 		}
 
-		internal string GetOrgId() =>
-			_overrideOrgId != null ? _overrideOrgId : (_arborMdmClient != null && _arborMdmClient.IsConnected() ? _arborMdmClient.ServiceWrapper?.GetOrgId() : Configuration.Instance?.orgID ?? "");
-		
+		internal string GetOrgId() => ResolveOrgId(includeSignIn: true);
+
+		/// <summary>
+		/// The org ID auth builds credentials from: GetOrgId() without the sign-in value, so what one sign-in returns never
+		/// becomes what the next one sends.
+		/// </summary>
+		internal string GetCredentialOrgId() => ResolveOrgId(includeSignIn: false);
+
+		private string ResolveOrgId(bool includeSignIn)
+		{
+			bool clientConnected = _arborMdmClient != null && _arborMdmClient.IsConnected();
+			return ResolveOrgId(_overrideOrgId, clientConnected, clientConnected ? _arborMdmClient.ServiceWrapper?.GetOrgId() : null,
+				includeSignIn ? _authService?.SignInOrgId : null, Configuration.Instance?.orgID);
+		}
+
+		/// <summary>
+		/// Abxr.GetOrgId()'s order: the app's SetOrgId() value, then the ArborXR client's when it's connected, then the org ID
+		/// the backend returned at sign-in (SDK-106), then the configured one.
+		/// </summary>
+		internal static string ResolveOrgId(string overrideOrgId, bool clientConnected, string clientOrgId, string signInOrgId, string configuredOrgId)
+		{
+			if (overrideOrgId != null) return overrideOrgId;
+			if (clientConnected) return clientOrgId;
+			if (!string.IsNullOrEmpty(signInOrgId)) return signInOrgId;
+			return configuredOrgId ?? "";
+		}
+
 		internal string GetOrgTitle() =>
 			_arborMdmClient != null && _arborMdmClient.IsConnected() ? _arborMdmClient.ServiceWrapper?.GetOrgTitle() : "";
 		

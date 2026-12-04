@@ -227,6 +227,12 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <summary>What SetUserData added after an offline sign-in, synced once the session signs in online.</summary>
         private Dictionary<string, string> _offlineUserData;
 
+        /// <summary>
+        /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Null when it returned none, as a
+        /// backend from before SDK-100 does.
+        /// </summary>
+        internal string SignInOrgId => string.IsNullOrEmpty(ResponseData?.OrgId) ? null : ResponseData.OrgId;
+
         /// <summary>The App Token a pairing redeem proves the build with. Empty in legacy (app id) mode, which can't pair.</summary>
         internal string AppTokenForPairing => _runtimeAuth.useAppTokens ? _runtimeAuth.appToken ?? "" : "";
 
@@ -2034,7 +2040,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 try
                 {
                     string fingerprint = Abxr.GetFingerprint();
-                    string orgId = Abxr.GetOrgId();
+                    string orgId = Abxr.GetCredentialOrgId();
                     string dynamicToken = Utils.BuildOrgTokenDynamic(orgId, fingerprint);
                     if (!string.IsNullOrEmpty(dynamicToken))
                         _runtimeAuth.orgToken = dynamicToken;
@@ -2048,7 +2054,7 @@ namespace AbxrLib.Runtime.Services.Auth
             }
             else
             {
-                _runtimeAuth.orgId = Abxr.GetOrgId();
+                _runtimeAuth.orgId = Abxr.GetCredentialOrgId();
                 try
                 {
                     _runtimeAuth.authSecret = Abxr.GetFingerprint();
@@ -2353,11 +2359,11 @@ namespace AbxrLib.Runtime.Services.Auth
                 _runtimeAuth.deviceId = value ?? "";
         }
 
-        /// <summary>Applies current Abxr getters (GetOrgId, GetFingerprint, GetDeviceId, GetDeviceTags) to _runtimeAuth so values set via Abxr setters (or from MDM via GetDeviceTags) are used. Only overwrites when the getter returns a non-empty value so we do not wipe config/injected credentials with empty (e.g. Editor with no MDM).</summary>
+        /// <summary>Applies current Abxr getters (GetCredentialOrgId, GetFingerprint, GetDeviceId, GetDeviceTags) to _runtimeAuth so values set via Abxr setters (or from MDM via GetDeviceTags) are used. Only overwrites when the getter returns a non-empty value so we do not wipe config/injected credentials with empty (e.g. Editor with no MDM). The org ID leaves out what a sign-in returned (SDK-106), so it never becomes what the next sign-in sends.</summary>
         private void ApplyAbxrOverridesToRuntimeAuth()
         {
             if (_runtimeAuth == null) return;
-            string orgId = Abxr.GetOrgId();
+            string orgId = Abxr.GetCredentialOrgId();
             if (!string.IsNullOrEmpty(orgId))
                 _runtimeAuth.orgId = orgId;
             string authSecret = Abxr.GetFingerprint();

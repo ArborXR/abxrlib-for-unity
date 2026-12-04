@@ -1078,6 +1078,74 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         Assert.AreEqual(Abxr.PairingState.Unpaired, Abxr.GetPairingState());
     }
 
+    // ── The org ID the sign-in returns (SDK-106) ─────────────────
+    // Without the ArborXR client, GetOrgId() returns the org the backend says the app signed in to. The client's own value
+    // still wins, which only a device reaches (OrgIdResolutionTests covers the order).
+
+    private const string SignedInOrgId = "5f0c2a4e-8d1b-4c7a-9e3f-6b2d1a0c9e8f";
+
+    private static AuthTransportResult SignedInTo(string orgId) =>
+        new AuthTransportResult(true, AuthorizedBody + ",\"orgId\":\"" + orgId + "\"}", false, 200);
+
+    [UnityTest]
+    public IEnumerator PairedSignIn_GetOrgId_ReturnsTheOrgItSignedInTo()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        ModifyConfig("orgID", "");
+        Assert.AreEqual("", Abxr.GetOrgId(), "Nothing supplies one before the sign-in.");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+        Assert.AreEqual("", Abxr.GetOrgTitle(), "Only the ArborXR client has the title and slug.");
+        Assert.AreEqual("", Abxr.GetOrgSlug());
+    }
+
+    [UnityTest]
+    public IEnumerator OrgTokenSignIn_GetOrgId_ReturnsTheOrgItSignedInTo()
+    {
+        var transport = Start(pairedAs: null, SignedInTo(SignedInOrgId), orgToken: OrgToken, buildType: "development");
+        ModifyConfig("orgID", "");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(OrgToken, transport.LastPayload.orgToken);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+    }
+
+    [UnityTest]
+    public IEnumerator SignInWithoutAnOrgId_GetOrgId_KeepsTheConfiguredOne()
+    {
+        Start(pairedAs: InstanceId, Authorized);
+        ModifyConfig("orgID", LegacyOrgId);
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.IsNull(Abxr.GetAuthResponse().OrgId, "A backend from before SDK-100 sends no orgId.");
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId(), "As before SDK-106.");
+    }
+
+    [UnityTest]
+    public IEnumerator SetOrgId_WinsOverTheSignIn()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        Abxr.SetOrgId(LegacyOrgId);
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State, "An org id alone isn't an org credential.");
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId());
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private static List<string> PendingEventNames() =>

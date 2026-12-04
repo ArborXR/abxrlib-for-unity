@@ -267,6 +267,12 @@ namespace AbxrLib.Runtime.Types
         /// <summary>Set by Json.NET when the response had a deviceName key at all, so a backend that doesn't send it can't clear the stored name.</summary>
         [JsonIgnore]
         public bool DeviceNameSpecified;
+        /// <summary>
+        /// The UUID of the organization this sign-in belongs to, on every sign-in path (SDK-100). Null from a backend before
+        /// it. In an auth handoff it's the launcher's, under the OrgId key. Abxr.GetOrgId() returns it without the ArborXR client.
+        /// </summary>
+        [JsonProperty("orgId")]
+        public string OrgId;
 
         /// <summary>Single rule for both REST and service transports: response is a valid auth success (full success or second-stage required). Full success = Token or Modules present. Second-stage required = AppId present but no token/modules (proceed to config and PIN prompt). Error payloads (e.g. {"message":"..."}) have no AppId/Token/Modules.</summary>
         public static bool IsValidSuccess(AuthResponse r)
