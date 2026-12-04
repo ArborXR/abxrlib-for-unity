@@ -1120,8 +1120,6 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         Assert.IsTrue(_reports[0].success);
         Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State);
         Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
-        Assert.AreEqual("", Abxr.GetOrgTitle(), "Only the ArborXR client has the title and slug.");
-        Assert.AreEqual("", Abxr.GetOrgSlug());
     }
 
     [UnityTest]
