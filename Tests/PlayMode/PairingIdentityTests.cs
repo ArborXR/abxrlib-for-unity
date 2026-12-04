@@ -1299,6 +1299,26 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         Assert.AreEqual("", Abxr.GetOrgId());
     }
 
+    [UnityTest]
+    public IEnumerator ASuspendedPairing_GetOrgId_KeepsItsOrgOnARetry()
+    {
+        Start(pairedAs: InstanceId, Forbidden);
+        ModifyConfig("orgID", "");
+        CacheOrgForTheStoredInstance(LegacyOrgId);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Access suspended")));
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual((false, "Access suspended"), _reports[0]);
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId());
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+
+        Assert.AreEqual((false, "Access suspended"), _reports[1]);
+        Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State);
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId(), "Still paired, so still its org.");
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private static List<string> PendingEventNames() =>

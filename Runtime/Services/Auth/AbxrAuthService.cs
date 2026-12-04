@@ -399,7 +399,14 @@ namespace AbxrLib.Runtime.Services.Auth
                         _payload.priorAppInstanceId = priorInstanceId;
                     return true;
                 case Abxr.PairingState.Paired:
-                    if (_pairing.IsSuspendedForSession) return EndQuietly(AccessSuspendedMessage);
+                    if (_pairing.IsSuspendedForSession)
+                    {
+                        // Still this identity, so GetOrgId() keeps answering from its cache (SDK-106). The key a sign-in would use.
+                        if (_runtimeAuth.useAppTokens && _pairing.TryGetStored(out string heldToken, out string heldInstanceId))
+                            _identityKey = OfflineSettingsCache.KeyOf(new AuthPayload
+                                { appToken = _runtimeAuth.appToken, appInstanceToken = heldToken, deviceId = heldInstanceId });
+                        return EndQuietly(AccessSuspendedMessage);
+                    }
                     if (!_runtimeAuth.useAppTokens || !_pairing.TryGetStored(out string token, out string instanceId))
                         return EndQuietly(NoIdentityMessage);
                     // The instance is the identity, and its id is the device id. An org token a late ArborXR client
