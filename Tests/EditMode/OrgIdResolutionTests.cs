@@ -16,7 +16,11 @@ public class OrgIdResolutionTests
     // A managed headset: the ArborXR client answers whatever the sign-in returned, as before SDK-106.
     [TestCase(null, true, ClientOrg, SignInOrg, ConfiguredOrg, ExpectedResult = ClientOrg)]
     [TestCase(null, true, ClientOrg, null, ConfiguredOrg, ExpectedResult = ClientOrg)]
-    [TestCase(null, true, null, SignInOrg, ConfiguredOrg, ExpectedResult = null)] // a connected client that has none
+    // A connected client with no org (an unenrolled headset paired with a passcode): the sign-in's, else the client's as before.
+    [TestCase(null, true, null, SignInOrg, ConfiguredOrg, ExpectedResult = SignInOrg)]
+    [TestCase(null, true, "", SignInOrg, ConfiguredOrg, ExpectedResult = SignInOrg)]
+    [TestCase(null, true, null, null, ConfiguredOrg, ExpectedResult = null)]
+    [TestCase(null, true, "", null, ConfiguredOrg, ExpectedResult = "")]
     // No client, as on a headset paired with a passcode or signed in with an org token.
     [TestCase(null, false, null, SignInOrg, ConfiguredOrg, ExpectedResult = SignInOrg)]
     [TestCase(null, false, null, SignInOrg, null, ExpectedResult = SignInOrg)]

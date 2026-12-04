@@ -1524,14 +1524,16 @@ internal void StartNewSession()
 		}
 
 		/// <summary>
-		/// Abxr.GetOrgId()'s order: the app's SetOrgId() value, then the ArborXR client's when it's connected, then the org ID
-		/// the backend returned at sign-in (SDK-106), then the configured one.
+		/// Abxr.GetOrgId()'s order: the app's SetOrgId() value, then the ArborXR client's when it's connected and has one, then
+		/// the org ID the backend returned at sign-in (SDK-106), then the configured one. A connected client without an org
+		/// answers as before when there's no sign-in value, which is always the case for credentials.
 		/// </summary>
 		internal static string ResolveOrgId(string overrideOrgId, bool clientConnected, string clientOrgId, string signInOrgId, string configuredOrgId)
 		{
 			if (overrideOrgId != null) return overrideOrgId;
-			if (clientConnected) return clientOrgId;
+			if (clientConnected && !string.IsNullOrEmpty(clientOrgId)) return clientOrgId;
 			if (!string.IsNullOrEmpty(signInOrgId)) return signInOrgId;
+			if (clientConnected) return clientOrgId;
 			return configuredOrgId ?? "";
 		}
 
