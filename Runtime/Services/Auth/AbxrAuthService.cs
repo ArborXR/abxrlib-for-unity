@@ -228,9 +228,9 @@ namespace AbxrLib.Runtime.Services.Auth
         private Dictionary<string, string> _offlineUserData;
 
         /// <summary>
-        /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until one does, the one the last
-        /// online sign-in as this identity returned, so an offline launch has it too. Null when neither has one, as with a
-        /// backend from before SDK-100.
+        /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until the session signs in online,
+        /// the one the last online sign-in as this identity returned, so an offline launch has it too. Null when neither has
+        /// one, and once signed in online without one: a backend from before SDK-100 or a launcher before 3.1 didn't say.
         /// </summary>
         internal string SignInOrgId
         {
@@ -238,6 +238,7 @@ namespace AbxrLib.Runtime.Services.Auth
             {
                 string orgId = ResponseData?.OrgId;
                 if (!string.IsNullOrEmpty(orgId)) return orgId;
+                if (Authenticated) return null;
                 string cached = _offlineSettings?.Get(_identityKey)?.orgId;
                 return string.IsNullOrEmpty(cached) ? null : cached;
             }

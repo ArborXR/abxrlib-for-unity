@@ -1242,6 +1242,23 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator AHandoffWithoutAnOrgId_DoesntStandInTheReceiversCachedOrg()
+    {
+        Start(pairedAs: InstanceId, Authorized);
+        ModifyConfig("orgID", "");
+        string key = CacheOrgForTheStoredInstance(LegacyOrgId);
+        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson.TrimEnd('}') + ",\"OrgId\":\"\"}"); // a launcher before 3.1
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.SessionUsedAuthHandoff());
+        Assert.AreEqual(key, AbxrSubsystem.Instance.AuthServiceForTesting.IdentityKeyForTesting, "The cached entry is this identity's.");
+        Assert.AreEqual("", Abxr.GetOrgId(), "The launcher didn't say which org, and the receiver's own isn't a stand-in for it.");
+    }
+
+    [UnityTest]
     public IEnumerator AHandoffsOrg_IsNotCachedAsTheReceiversOwn()
     {
         var transport = Start(pairedAs: InstanceId, Authorized);
