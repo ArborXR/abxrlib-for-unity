@@ -85,7 +85,7 @@ namespace AbxrLib.Runtime.Types
         /// <summary>
         /// True when some source (config, the ArborXR client, an override, an intent, or a URL) supplied an org credential:
         /// an org token, or an org id with its auth secret (legacy, or what a dynamic org token is built from). An org id
-        /// alone doesn't count, since GetOrgId() falls back to the configured one even where it isn't used.
+        /// alone doesn't count, since GetCredentialOrgId() falls back to the configured one even where it isn't used.
         /// Well-formedness is IsValid()'s job.
         /// </summary>
         public bool HasOrgCredential() =>

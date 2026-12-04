@@ -1064,11 +1064,12 @@ public static partial class Abxr
 
 	/// <summary>
 	///   Gets the UUID of the organization where the device is assigned. Organizations are created in the
-	///   ArborXR Web Portal. A value set with SetOrgId() comes first, then the ArborXR client's. Without the client, as on a
-	///   headset paired with a passcode, it's the organization the app signed in to, once it has signed in; after an
-	///   offline sign-in, the one its last online sign-in returned. Before that, the Org ID in the configuration, if any.
+	///   ArborXR Web Portal. A value set with SetOrgId() comes first, then the ArborXR client's. Without an org from the
+	///   client, as on a headset paired with a passcode, it's the organization the app signed in to. Until it signs in
+	///   online, that's the one its last online sign-in returned, so an offline sign-in has it too. Otherwise the Org ID in
+	///   the configuration, if any.
 	/// </summary>
-	/// <returns>UUID is provided as a string. Empty when nothing supplies one.</returns>
+	/// <returns>UUID is provided as a string. Empty or null when nothing supplies one.</returns>
 	public static string GetOrgId() => X?.GetOrgId();
 
 	/// <summary>The org ID auth builds credentials from: GetOrgId() without the sign-in value.</summary>
@@ -1078,8 +1079,8 @@ public static partial class Abxr
 	///   Sets the organization ID to use for auth. When set, this value is used instead of ArborMdmClient or Configuration,
 	///   and GetOrgId() returns it, even after a sign-in returns another. Call before StartAuthentication(). Pass null to
 	///   clear the override. On an Android or WebGL build that can pair, the first authentication decides the launch's
-	///   identity, so a value set after a launch settled with no organization is ignored for that launch. An app that gets it after an async step should turn off auto-start and call
-	///   StartAuthentication() once it's set.
+	///   identity, so a value set after a launch settled with no organization is ignored for that launch. An app that gets
+	///   it after an async step should turn off auto-start and call StartAuthentication() once it's set.
 	/// </summary>
 	public static void SetOrgId(string orgId) => X?.SetOrgId(orgId);
 
