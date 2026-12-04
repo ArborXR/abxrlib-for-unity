@@ -3,6 +3,9 @@
  * Inherits shared state, permission flow, result handling, and stop logic
  * from QrScannerBase. Only Pico-specific device detection and the PXR camera
  * session live here.
+ *
+ * PXR_CameraImage only runs on a PICO 4 Ultra, so the scanner is offered only there, from system
+ * version 5.13.0 (PicoQrSupport). Elsewhere the "Scan QR Code" button stays hidden.
  */
 #if UNITY_ANDROID && !UNITY_EDITOR && PICO_SDK_3_4_OR_NEWER
 using System;
@@ -149,25 +152,22 @@ namespace AbxrLib.Runtime.Core.QRScanner
                 yield return null;
             }
 
-            string productName = pxrName;
-            if (string.IsNullOrEmpty(productName)) productName = TryGetAndroidBuildCompositeString();
+            // Both sources, not either: PXR's name can be "PICO 4 Ultra" while Build.MODEL is only the A9210 model number.
+            string productName = (pxrName + " " + TryGetAndroidBuildCompositeString()).Trim();
             if (string.IsNullOrEmpty(productName))
             {
                 string sys = (SystemInfo.deviceModel + " " + SystemInfo.deviceName).Trim();
                 if (!string.IsNullOrEmpty(sys)) productName = sys;
             }
 
-            if (string.IsNullOrEmpty(productName))
+            string systemVersion = TryGetAndroidBuildDisplay();
+            if (!PicoQrSupport.IsQrScanSupported(productName, systemVersion, out string reason))
             {
-                Logcat.Warning("PICO QR: Could not resolve a product string; QR scanner disabled.");
+                Logcat.Info("QR code scanning isn't offered: " + reason);
                 yield break;
             }
 
-            if (!IsPicoProductSupportedForQr(productName))
-            {
-                Logcat.Warning("Disabling PICO QR Code Scanner on unsupported product: " + productName);
-                yield break;
-            }
+            Logcat.Info($"PICO QR scanning is offered on '{productName}', system version '{systemVersion}'.");
 
             if (Instance != null)
             {
@@ -182,10 +182,19 @@ namespace AbxrLib.Runtime.Core.QRScanner
             KeyboardManager.RefreshQrButtonAvailability();
         }
 
-        private static bool IsPicoProductSupportedForQr(string productName)
+        /// <summary>android.os.Build.DISPLAY, which holds the PICO system version (e.g. "5.15.5").</summary>
+        private static string TryGetAndroidBuildDisplay()
         {
-            if (string.IsNullOrEmpty(productName)) return false;
-            return productName.ToLowerInvariant().Contains("pico");
+            try
+            {
+                using var build = new AndroidJavaClass("android.os.Build");
+                return build.GetStatic<string>("DISPLAY");
+            }
+            catch (Exception ex)
+            {
+                Logcat.Warning("PICO QR: android.os.Build.DISPLAY lookup failed: " + ex.Message);
+                return null;
+            }
         }
 
         private static string TryGetAndroidBuildCompositeString()
