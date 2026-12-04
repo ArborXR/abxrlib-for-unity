@@ -1099,6 +1099,14 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         transport.ConfigJson = NoneConfig;
     }
 
+    /// <summary>Caches an org for the stored instance, as an earlier online launch would have. Returns its key.</summary>
+    private static string CacheOrgForTheStoredInstance(string orgId)
+    {
+        string key = OfflineSettingsCache.KeyOf(new AuthPayload { appToken = AppToken, appInstanceToken = InstanceToken, deviceId = InstanceId });
+        AbxrSubsystem.Instance.OfflineSettingsForTesting.Save(key, new CachedOrgSettings { orgId = orgId });
+        return key;
+    }
+
     [UnityTest]
     public IEnumerator PairedSignIn_GetOrgId_ReturnsTheOrgItSignedInTo()
     {
@@ -1231,6 +1239,25 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         yield return WaitFor(() => _reports.Count > 2, 5f);
         Assert.AreEqual((false, "No organization identity"), _reports[2]);
         Assert.AreEqual("", Abxr.GetOrgId(), "Nor after an attempt with no identity.");
+    }
+
+    [UnityTest]
+    public IEnumerator AHandoffsOrg_IsNotCachedAsTheReceiversOwn()
+    {
+        var transport = Start(pairedAs: InstanceId, Authorized);
+        PolicyFromConfig(transport);
+        ModifyConfig("orgID", "");
+        string key = CacheOrgForTheStoredInstance(LegacyOrgId);
+        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson.TrimEnd('}') + ",\"OrgId\":\"" + SignedInOrgId + "\"}");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(1, transport.ConfigCalls, "GET config ran, so the settings were saved.");
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The handed-over session's org.");
+        Assert.AreEqual(LegacyOrgId, AbxrSubsystem.Instance.OfflineSettingsForTesting.Get(key)?.orgId,
+            "An offline launch of this app still gets its own org, not the launcher's.");
     }
 
     // ── Helpers ───────────────────────────────────────────────────

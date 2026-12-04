@@ -15,7 +15,10 @@ namespace AbxrLib.Runtime.Services.Transport
         public AuthMechanism authMechanism;
         /// <summary>The org's automatic telemetry setting from the last config (offline RFC D4). Null when the config didn't say.</summary>
         public bool? automaticTelemetry;
-        /// <summary>The org ID the last online sign-in returned (SDK-106), for Abxr.GetOrgId() offline. Null when it returned none.</summary>
+        /// <summary>
+        /// The org ID the last online sign-in returned (SDK-106), for Abxr.GetOrgId() offline. Null when it returned none. A
+        /// handed-over session's org is the launcher's, so it never replaces this.
+        /// </summary>
         public string orgId;
     }
 

@@ -1350,7 +1350,9 @@ namespace AbxrLib.Runtime.Services.Auth
                             {
                                 authMechanism = new AuthMechanism { type = _authMechanism.type, prompt = _authMechanism.prompt, domain = _authMechanism.domain },
                                 automaticTelemetry = config.enableAutomaticTelemetry,
-                                orgId = string.IsNullOrEmpty(ResponseData?.OrgId) ? null : ResponseData.OrgId
+                                // A handed-over session's org is the launcher's, not this identity's: keep what this one cached.
+                                orgId = _sessionUsedAuthHandoff ? _offlineSettings.Get(_identityKey)?.orgId
+                                    : string.IsNullOrEmpty(ResponseData?.OrgId) ? null : ResponseData.OrgId
                             });
                         string authType = _authMechanism?.type ?? "";
                         if (!string.IsNullOrEmpty(authType) && !string.Equals(authType, "none", StringComparison.OrdinalIgnoreCase))
