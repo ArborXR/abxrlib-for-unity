@@ -263,6 +263,8 @@ namespace AbxrLib.Runtime.Services.Auth
             StopReAuthPolling();
             if (clearStateFirst)
                 ClearAuthenticationState();
+            // Set again once this attempt has an identity. One that ends without one leaves nothing for SignInOrgId to read.
+            _identityKey = null;
 
             // Load runtime auth from Configuration, then apply GetArborData/GetQueryData/intent so runtime config reflects all sources.
             // When tests inject runtime auth, skip loading from Configuration so the injected values are used.

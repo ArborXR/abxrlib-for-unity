@@ -21,7 +21,7 @@ namespace AbxrLib.Runtime.Services.Transport
 
     /// <summary>
     /// The org settings an offline launch needs, per app, org and paired instance, in settings.json in the queue's folder
-    /// (offline RFC D4, D7). Cleared when the pairing is cleared or replaced. WebGL keeps nothing between launches.
+    /// (offline RFC D4, D7). Cleared when the pairing is cleared, replaced or revoked. WebGL keeps nothing between launches.
     /// Main thread only.
     /// </summary>
     internal sealed class OfflineSettingsCache

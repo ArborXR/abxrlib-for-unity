@@ -1087,6 +1087,18 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
     private static AuthTransportResult SignedInTo(string orgId) =>
         new AuthTransportResult(true, AuthorizedBody + ",\"orgId\":\"" + orgId + "\"}", false, 200);
 
+    /// <summary>A config whose sign-in policy is none. With no injected policy the SDK takes it from here, and caches the sign-in.</summary>
+    private const string NoneConfig = "{\"authMechanism\":{\"type\":\"none\"}}";
+
+    /// <summary>The stored instance's credentials, with the sign-in policy left to the org's config so the sign-in is cached.</summary>
+    private void PolicyFromConfig(AuthRetryTests.ScriptedAuthTransport transport)
+    {
+        var auth = Auth(orgToken: null, buildType: "production");
+        auth.authMechanism = null;
+        SetRuntimeAuth(auth);
+        transport.ConfigJson = NoneConfig;
+    }
+
     [UnityTest]
     public IEnumerator PairedSignIn_GetOrgId_ReturnsTheOrgItSignedInTo()
     {
@@ -1187,6 +1199,38 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         Assert.IsTrue(_reports[0].success);
         Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.SessionUsedAuthHandoff());
         Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The module reports the hub's org.");
+    }
+
+    [UnityTest]
+    public IEnumerator Revoke_GetOrgId_DropsTheRevokedOrg()
+    {
+        var transport = Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        PolicyFromConfig(transport);
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        string orgIdTheAppSaw = null;
+        void OnRevoked(Abxr.PairingState state, Abxr.PairingChangeReason reason)
+        {
+            if (reason == Abxr.PairingChangeReason.Revoked) orgIdTheAppSaw = Abxr.GetOrgId();
+        }
+        Abxr.OnPairingStateChanged += OnRevoked;
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Pairing revoked")));
+        transport.AnswerNextWith(Unauthorized);
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+        Abxr.OnPairingStateChanged -= OnRevoked;
+
+        Assert.AreEqual((false, "Pairing revoked"), _reports[1]);
+        Assert.AreEqual("", orgIdTheAppSaw, "The app's handler doesn't see the revoked org.");
+        Assert.AreEqual("", Abxr.GetOrgId());
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 2, 5f);
+        Assert.AreEqual((false, "No organization identity"), _reports[2]);
+        Assert.AreEqual("", Abxr.GetOrgId(), "Nor after an attempt with no identity.");
     }
 
     // ── Helpers ───────────────────────────────────────────────────
