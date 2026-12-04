@@ -230,12 +230,14 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <summary>
         /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until the session signs in online,
         /// the one the last online sign-in as this identity returned, so an offline launch has it too. Null when neither has
-        /// one, and once signed in online without one: a backend from before SDK-100 or a launcher before 3.1 didn't say.
+        /// one, once signed in online without one (a backend from before SDK-100 or a launcher before 3.1 didn't say), and
+        /// once the instance it signed in as is revoked.
         /// </summary>
         internal string SignInOrgId
         {
             get
             {
+                if (_signInOrgIdRevoked) return null;
                 string orgId = ResponseData?.OrgId;
                 if (!string.IsNullOrEmpty(orgId)) return orgId;
                 if (Authenticated) return null;
@@ -243,6 +245,14 @@ namespace AbxrLib.Runtime.Services.Auth
                 return string.IsNullOrEmpty(cached) ? null : cached;
             }
         }
+
+        private bool _signInOrgIdRevoked;
+
+        /// <summary>
+        /// The instance this session signed in as was revoked, here or by a replay: its org ID is no longer GetOrgId()'s, though
+        /// the session runs on until its next attempt (SDK-106).
+        /// </summary>
+        internal void DropRevokedSignInOrgId() => _signInOrgIdRevoked = true;
 
         /// <summary>The App Token a pairing redeem proves the build with. Empty in legacy (app id) mode, which can't pair.</summary>
         internal string AppTokenForPairing => _runtimeAuth.useAppTokens ? _runtimeAuth.appToken ?? "" : "";
@@ -266,6 +276,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 ClearAuthenticationState();
             // Set again once this attempt has an identity. One that ends without one leaves nothing for SignInOrgId to read.
             _identityKey = null;
+            _signInOrgIdRevoked = false;
 
             // Load runtime auth from Configuration, then apply GetArborData/GetQueryData/intent so runtime config reflects all sources.
             // When tests inject runtime auth, skip loading from Configuration so the injected values are used.

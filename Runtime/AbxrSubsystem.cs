@@ -597,11 +597,13 @@ namespace AbxrLib.Runtime
                 _offlineSettings?.Clear();
             }
             // Offline RFC D5: a revoke deletes what the instance queued. A 403 suspension keeps it. The instance can't sign in
-            // again, so its cached settings go too, before the app hears of it: its org ID is no longer GetOrgId()'s (SDK-106).
+            // again, so its cached settings go too, before the app hears of it, and so does the org a session signed in as it
+            // returned: that org ID is no longer GetOrgId()'s (SDK-106).
             if (reason == Abxr.PairingChangeReason.Revoked)
             {
                 _transport?.ClearAllPending(AbxrObserver.DropReason.Revoked);
                 _offlineSettings?.Clear();
+                _authService?.DropRevokedSignInOrgId();
             }
 
             if (state == Abxr.PairingState.Unpaired) StopRecordingWhileUnpaired();

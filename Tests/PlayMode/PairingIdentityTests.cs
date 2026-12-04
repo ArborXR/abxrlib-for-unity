@@ -1276,6 +1276,29 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
             "An offline launch of this app still gets its own org, not the launcher's.");
     }
 
+    [UnityTest]
+    public IEnumerator ARevokeAReplayFinds_GetOrgId_DropsTheRevokedOrg()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        string orgIdTheAppSaw = null;
+        void OnRevoked(Abxr.PairingState state, Abxr.PairingChangeReason reason)
+        {
+            if (reason == Abxr.PairingChangeReason.Revoked) orgIdTheAppSaw = Abxr.GetOrgId();
+        }
+        Abxr.OnPairingStateChanged += OnRevoked;
+        try { AbxrSubsystem.Instance.AuthServiceForTesting.RevokePairingFromReplay(); }
+        finally { Abxr.OnPairingStateChanged -= OnRevoked; }
+
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "The live session is still signed in.");
+        Assert.AreEqual("", orgIdTheAppSaw, "The app's handler doesn't see the revoked org.");
+        Assert.AreEqual("", Abxr.GetOrgId());
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private static List<string> PendingEventNames() =>
