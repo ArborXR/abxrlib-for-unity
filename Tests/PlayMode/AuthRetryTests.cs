@@ -581,7 +581,10 @@ public class AuthRetryTests : AbxrPlayModeTestBase
             OnQuitCalled?.Invoke();
         }
 
-        public void ClearAllPending() { }
+        public void SealSession() { }
+        public void ClearAllPending(AbxrObserver.DropReason reason) { }
+        public void SaveSignIn(SavedSignIn signIn) { }
+        public Abxr.UploadStatus GetUploadStatus() => default;
         public List<EventPayload> GetPendingEventsForTesting() => new List<EventPayload>();
         public List<LogPayload> GetPendingLogsForTesting() => new List<LogPayload>();
         public List<TelemetryPayload> GetPendingTelemetryForTesting() => new List<TelemetryPayload>();
