@@ -1168,6 +1168,27 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         Assert.AreEqual(LegacyOrgId, transport.LastPayload.orgId, "What a sign-in returns never becomes what the next one sends.");
     }
 
+    [UnityTest]
+    public IEnumerator APairedHubsHandoff_CarriesTheOrgItSignedInTo()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        StringAssert.Contains("\"OrgId\":\"" + SignedInOrgId + "\"", AbxrSubsystem.Instance.GetHandoffJsonForTesting());
+        Assert.IsTrue(AbxrSubsystem.Instance.LaunchAppWithAuthHandoffForTest("com.example.module"));
+        FullTeardownForAppSwitch(clearAuthHandoff: false);
+        BaseSetUpForAppSwitch();
+
+        Start(pairedAs: null, Authorized);
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.SessionUsedAuthHandoff());
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The module reports the hub's org.");
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private static List<string> PendingEventNames() =>

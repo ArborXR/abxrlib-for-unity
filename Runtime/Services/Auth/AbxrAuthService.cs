@@ -1833,7 +1833,8 @@ namespace AbxrLib.Runtime.Services.Auth
                 ["DeviceId"]          = _payload?.deviceId ?? "",
                 ["AppToken"]          = _payload?.appToken ?? "",
                 ["OrgToken"]          = _payload?.orgToken ?? "",
-                ["OrgId"]             = _payload?.orgId ?? "",
+                // The org this session signed in to (SDK-106); a backend from before SDK-100 leaves the legacy credential's.
+                ["OrgId"]             = !string.IsNullOrEmpty(ResponseData.OrgId) ? ResponseData.OrgId : _payload?.orgId ?? "",
                 ["TokenExpirationMs"] = expiryMs,
                 ["SessionId"]         = HandoffSessionId ?? "",
             };
