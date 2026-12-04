@@ -1300,6 +1300,28 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator AReAuth_GetOrgId_KeepsTheOrgWhileItSignsIn()
+    {
+        // The sign-in policy is the app's own, so the org's config isn't what caches the org.
+        var transport = Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        transport.Hold = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => transport.AuthCalls > 1, 5f);
+        Assert.IsFalse(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The org this identity signed in to, while it signs in again.");
+
+        transport.Hold = false;
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+        Assert.IsTrue(_reports[1].success);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+    }
+
+    [UnityTest]
     public IEnumerator ASuspendedPairing_GetOrgId_KeepsItsOrgOnARetry()
     {
         Start(pairedAs: InstanceId, Forbidden);

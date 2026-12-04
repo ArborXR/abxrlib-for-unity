@@ -229,9 +229,9 @@ namespace AbxrLib.Runtime.Services.Auth
 
         /// <summary>
         /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until the session signs in online,
-        /// the one the last online sign-in as this identity returned, so an offline launch has it too. Null when neither has
-        /// one, once signed in online without one (a backend from before SDK-100 or a launcher before 3.1 didn't say), and
-        /// once the instance it signed in as is revoked.
+        /// the one the last online sign-in as this identity returned, so an offline launch or a re-auth has it too. Null when
+        /// neither has one, once signed in online without one (a backend from before SDK-100 or a launcher before 3.1 didn't
+        /// say), and once the instance it signed in as is revoked.
         /// </summary>
         internal string SignInOrgId
         {
@@ -1061,6 +1061,10 @@ namespace AbxrLib.Runtime.Services.Auth
                     // A rename in the Portal reaches the SDK here (INS-511), but only when the backend sent the key at all.
                     if (pairedInstanceId != null && ResponseData.DeviceNameSpecified)
                         _pairing.UpdateDeviceName(pairedInstanceId, ResponseData.DeviceName);
+                    // What GetOrgId() answers until the next online sign-in, re-auths included, whether or not this one fetches
+                    // the org's config (SDK-106). A handed-over session's org is the launcher's, not this identity's.
+                    if (!_sessionUsedAuthHandoff)
+                        _offlineSettings?.SaveOrgId(_identityKey, ResponseData.OrgId);
                     _payload.buildType = savedBuildType;
                     onComplete(true, null);
                     yield break;
@@ -1369,9 +1373,8 @@ namespace AbxrLib.Runtime.Services.Auth
                             {
                                 authMechanism = new AuthMechanism { type = _authMechanism.type, prompt = _authMechanism.prompt, domain = _authMechanism.domain },
                                 automaticTelemetry = config.enableAutomaticTelemetry,
-                                // A handed-over session's org is the launcher's, not this identity's: keep what this one cached.
-                                orgId = _sessionUsedAuthHandoff ? _offlineSettings.Get(_identityKey)?.orgId
-                                    : string.IsNullOrEmpty(ResponseData?.OrgId) ? null : ResponseData.OrgId
+                                // Saved at sign-in, and never from a handed-over session.
+                                orgId = _offlineSettings.Get(_identityKey)?.orgId
                             });
                         string authType = _authMechanism?.type ?? "";
                         if (!string.IsNullOrEmpty(authType) && !string.Equals(authType, "none", StringComparison.OrdinalIgnoreCase))

@@ -16,8 +16,8 @@ namespace AbxrLib.Runtime.Services.Transport
         /// <summary>The org's automatic telemetry setting from the last config (offline RFC D4). Null when the config didn't say.</summary>
         public bool? automaticTelemetry;
         /// <summary>
-        /// The org ID the last online sign-in returned (SDK-106), for Abxr.GetOrgId() offline. Null when it returned none. A
-        /// handed-over session's org is the launcher's, so it never replaces this.
+        /// The org ID the last online sign-in returned (SDK-106), for Abxr.GetOrgId() offline and during a re-auth. Null when
+        /// it returned none. A handed-over session's org is the launcher's, so it never replaces this.
         /// </summary>
         public string orgId;
     }
@@ -66,6 +66,25 @@ namespace AbxrLib.Runtime.Services.Transport
             if (key == null || settings == null) return;
             _stored.entries[key] = settings;
             _stored.last = key;
+            Write();
+        }
+
+        /// <summary>
+        /// Records the org ID an online sign-in as this identity returned (SDK-106), keeping the rest of its entry. The identity
+        /// doesn't become the last one: GetLast() is for the config's settings, which an org-ID-only entry doesn't have.
+        /// </summary>
+        internal void SaveOrgId(string key, string orgId)
+        {
+            if (key == null) return;
+            if (string.IsNullOrEmpty(orgId)) orgId = null;
+            var settings = Get(key);
+            if (settings == null)
+            {
+                if (orgId == null) return;
+                settings = _stored.entries[key] = new CachedOrgSettings();
+            }
+            else if (settings.orgId == orgId) return;
+            settings.orgId = orgId;
             Write();
         }
 
