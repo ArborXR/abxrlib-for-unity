@@ -62,11 +62,12 @@ public sealed class LocalRestServer : IDisposable
 
     public List<string> Paths() => _requests.Select(r => r.path).ToList();
 
-    /// <summary>A sign-in answer with a token the SDK accepts (a JWT whose exp is an hour out).</summary>
-    public static string AuthSuccessBody(string token = null, string secret = "replay-secret")
+    /// <summary>A sign-in answer with a token the SDK accepts (a JWT whose exp is an hour out). userId names the session's user, as lib-backend does when the sign-in had one.</summary>
+    public static string AuthSuccessBody(string token = null, string secret = "replay-secret", string userId = null)
     {
         token ??= JwtWithExp(DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
-        return "{\"token\":\"" + token + "\",\"secret\":\"" + secret + "\",\"userData\":{},\"appId\":\"12345678-1234-1234-1234-123456789012\",\"modules\":[]}";
+        return "{\"token\":\"" + token + "\",\"secret\":\"" + secret + "\",\"userData\":{},\"appId\":\"12345678-1234-1234-1234-123456789012\",\"modules\":[]"
+            + (userId != null ? ",\"userId\":\"" + userId + "\"" : "") + "}";
     }
 
     public static string JwtWithExp(long exp)

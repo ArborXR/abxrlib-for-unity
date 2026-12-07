@@ -274,7 +274,7 @@ namespace AbxrLib.Runtime
             _authService.SetTransportGetter(() => _transport);
             _dataService = new AbxrDataService(this, () => _transport, () => IsRecording);
             _telemetryService = new AbxrTelemetryService(this);
-            _storageService = new AbxrStorageService(_authService, this, () => _transport);
+            _storageService = new AbxrStorageService(_authService, this, () => _transport, () => IsRecording);
 
             _transportSelectionComplete = false;
 #if UNITY_ANDROID && !UNITY_EDITOR

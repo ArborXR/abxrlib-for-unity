@@ -310,14 +310,15 @@ public class AbxrObserverRestTests : AbxrPlayModeTestBase
     // ── Storage ───────────────────────────────────────────────────────────
 
     [Test]
-    public void Storage_BeforeAuth_ReportsNotAuthenticated()
+    public void Storage_BeforeAuth_IsKeptForTheSession()
     {
-        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.Device);
+        // Over REST, storage is recorded like events before the session signs in, so an offline session replays it.
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
 
         var record = Single("progress");
         Assert.AreEqual(AbxrObserver.RecordKind.Storage, record.Kind);
         Assert.AreEqual("StorageSetEntry", record.Method);
-        Assert.AreEqual(AbxrObserver.DropReason.NotAuthenticated, record.DropReason);
+        Assert.AreEqual(AbxrObserver.DropReason.None, record.DropReason);
     }
 
     [Test]
