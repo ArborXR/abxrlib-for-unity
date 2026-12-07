@@ -23,7 +23,7 @@ namespace AbxrLib.Runtime.Core
         /// <summary>The lowest PICO 4 Ultra system version the reader is offered on.</summary>
         internal static readonly Version MinimumSystemVersion = new Version(5, 13, 0);
 
-        // The client's rule (PicoOsVersion.tryParse): three or more dotted numbers and nothing else.
+        // The client's dotted-number rule (PicoOsVersion.tryParse): three or more dotted numbers and nothing else.
         private static readonly Regex SystemVersionPattern = new Regex(@"^[0-9]+(\.[0-9]+){2,}\z");
 
         /// <summary>
@@ -68,9 +68,11 @@ namespace AbxrLib.Runtime.Core
         }
 
         /// <summary>
-        /// Reads a PICO system version the way the client's PicoOsVersion.tryParse does: "5.13.4" or "5.9.9.0", and nothing
-        /// else. Any numbers after the third, other than a lone trailing 0, mark a pre-release, which comes just before its
-        /// major.minor.patch ("4.6.13.5" is below 4.6.13). <paramref name="version"/> is the major.minor.patch.
+        /// Reads a PICO system version with the client's dotted-number rule (PicoOsVersion.tryParse): "5.13.4" or "5.9.9.0",
+        /// and nothing else. Any numbers after the third, other than a lone trailing 0, mark a pre-release, which comes just
+        /// before its major.minor.patch ("4.6.13.5" is below 4.6.13). <paramref name="version"/> is the major.minor.patch.
+        /// The client also falls back to SemVer ("5.15.5-beta"), which PICO isn't known to report. Those aren't read here,
+        /// so the button stays hidden.
         /// </summary>
         internal static bool TryParseSystemVersion(string systemVersion, out Version version, out bool isPreRelease)
         {

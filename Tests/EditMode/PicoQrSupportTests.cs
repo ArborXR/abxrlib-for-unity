@@ -33,6 +33,7 @@ public class PicoQrSupportTests
     [TestCase(" 5.15.5 ")]
     [TestCase("PUI 5.15.5 release")]
     [TestCase("5.15.5\n")]
+    [TestCase("5.15.5-beta")]
     [TestCase("99999999999.1.0")]
     public void TryParseSystemVersion_RejectsWhatIsNotAVersion(string raw)
     {
