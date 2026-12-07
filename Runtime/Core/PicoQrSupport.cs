@@ -55,12 +55,16 @@ namespace AbxrLib.Runtime.Core
             return true;
         }
 
-        /// <summary>PICO 4 Ultra and PICO 4 Ultra Enterprise, by name or by their A9210 model number.</summary>
+        /// <summary>
+        /// The PICO 4 Ultra and PICO 4 Ultra Enterprise, by name or by their A9210 model number. Not a later PICO Ultra:
+        /// PICO documents PXR_CameraImage for the PICO 4 Ultra, and <see cref="MinimumSystemVersion"/> is that headset's
+        /// firmware.
+        /// </summary>
         internal static bool IsPico4Ultra(string product)
         {
             if (string.IsNullOrEmpty(product)) return false;
             string p = product.ToLowerInvariant();
-            return p.Contains("a9210") || (p.Contains("pico") && p.Contains("ultra"));
+            return p.Contains("a9210") || p.Contains("pico 4 ultra");
         }
 
         /// <summary>

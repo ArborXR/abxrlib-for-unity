@@ -53,6 +53,7 @@ public class PicoQrSupportTests
     [TestCase("Pico A8E50 A8E50 A8E50")]
     [TestCase("PICO 4")]
     [TestCase("PICO Neo3 Pro")]
+    [TestCase("PICO 5 Ultra")]
     [TestCase("DPVR P1 Pro 4K Ultra")]
     [TestCase("")]
     [TestCase(null)]
