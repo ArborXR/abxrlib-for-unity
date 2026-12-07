@@ -150,7 +150,7 @@ Use the same logical id (e.g. employee id) as the primary id when it clearly ide
 **StartNewSession()** clears all auth state (including user data) and then runs fresh authentication. So:
 
 - **Wrong:** `SetUserData(...)` then `StartNewSession()` – the user data is cleared before the new session uses it.
-- **Right (new session on login):** Call `StartNewSession()` first; in your **OnAuthCompleted** handler, when auth succeeds, call `SetUserData(...)` and `Register(...)` so the new session is tied to the logged-in user.
+- **Right (new session on login):** Call `StartNewSession()` first; in your **OnAuthCompleted** handler, when auth succeeds, call `SetUserData(...)` and `Register(...)` so the new session is tied to the logged-in user. Offline, the handler gets `false` while the SDK retries: call `SetUserData(...)` then too, and the user data is saved with the session and sent when it uploads.
 - **Right (same session, only identify):** Call only `SetUserData(...)` and `Register(...)`; do **not** call `StartNewSession()`.
 
 ---
