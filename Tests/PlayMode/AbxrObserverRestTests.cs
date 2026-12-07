@@ -310,15 +310,26 @@ public class AbxrObserverRestTests : AbxrPlayModeTestBase
     // ── Storage ───────────────────────────────────────────────────────────
 
     [Test]
-    public void Storage_BeforeAuth_IsKeptForTheSession()
+    public void Storage_WithNoSignInUnderWay_ReportsNotAuthenticated()
     {
-        // Over REST, storage is recorded like events before the session signs in, so an offline session replays it.
-        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+        // Storage written while a sign-in is under way is kept (OfflineQueueTests); with none, nobody it could belong to is known.
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.Device);
 
         var record = Single("progress");
         Assert.AreEqual(AbxrObserver.RecordKind.Storage, record.Kind);
         Assert.AreEqual("StorageSetEntry", record.Method);
-        Assert.AreEqual(AbxrObserver.DropReason.None, record.DropReason);
+        Assert.AreEqual(AbxrObserver.DropReason.NotAuthenticated, record.DropReason);
+    }
+
+    [Test]
+    public void UserStorage_AfterEndSession_BeforeTheNextSignIn_ReportsNotAuthenticated()
+    {
+        SimulateAuth();
+        Abxr.EndSession();
+
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+
+        Assert.AreEqual(AbxrObserver.DropReason.NotAuthenticated, Single("progress").DropReason, "Not kept for whoever signs in next.");
     }
 
     [Test]

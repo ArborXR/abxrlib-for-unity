@@ -35,7 +35,7 @@ public static class AbxrObserver
 		NotRecording,
 		/// <summary>The queue for this kind of record was full (Maximum Cached Items).</summary>
 		QueueFull,
-		/// <summary>Through the Insights device service, storage needs an authenticated session. Over REST it's kept with the session before it signs in, like events.</summary>
+		/// <summary>Storage was written with no sign-in under way (after EndSession, before StartAuthentication), or before sign-in through the Insights device service. Over REST, a write made while the session signs in is kept.</summary>
 		NotAuthenticated,
 		/// <summary>User-scoped storage needs a signed-in user. A write made before the session signed in is dropped for this when the session signs in without one.</summary>
 		NoUser,
