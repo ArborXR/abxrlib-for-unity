@@ -910,6 +910,7 @@ public static partial class Abxr
 	
 	/// <summary>
 	/// Get the session data with the default name 'state'
+	/// Offline the callback gets null, which doesn't mean nothing is saved: don't write a default over it.
 	/// Call this as follows:
 	/// StartCoroutine(StorageGetDefaultEntry(scope, result => {
 	///	    Logcat.Info("Result: " + result);
@@ -923,6 +924,7 @@ public static partial class Abxr
 	
 	/// <summary>
 	/// Get the session data with the given name
+	/// Offline the callback gets null, which doesn't mean nothing is saved: don't write a default over it.
 	/// Call this as follows:
 	/// StartCoroutine(StorageGetDefaultEntry(scope, result => {
 	///	    Logcat.Info("Result: " + result);
