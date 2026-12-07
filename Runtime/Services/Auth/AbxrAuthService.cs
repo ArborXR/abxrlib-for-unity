@@ -1914,6 +1914,13 @@ namespace AbxrLib.Runtime.Services.Auth
                 OnUserDataSyncCompleted?.Invoke(false, "The session ended before user data was synced.");
         }
         
+        /// <summary>
+        /// The id lib-backend names an email or text answer's user by: an email lowercased and trimmed, as its email sign-in
+        /// reads it; a text answer as typed. It sends this id back in userData only when the org keeps PII.
+        /// </summary>
+        internal static string AnswerUserId(string loginType, string loginValue) =>
+            loginType == "email" ? loginValue.Trim().ToLowerInvariant() : loginValue;
+
         /// <summary>True when the dict has a non-empty "type" (user authentication or custom). Without type, we omit authMechanism so device authentication sends no auth_mechanism (prompt/inputSource alone are not meaningful).</summary>
         private static bool IsAuthMechanismMeaningful(Dictionary<string, string> dict)
         {
@@ -1935,6 +1942,11 @@ namespace AbxrLib.Runtime.Services.Auth
                     if (item.Key != "type" && item.Key != "prompt" && item.Key != "inputSource")
                         dict[item.Key] = item.Value;
                 }
+                // lib-backend names a custom sign-in's user from its id (else email, name or username) and drops the user it had
+                // when there's none. When the org keeps no PII it sends back no id, so keep the user the answer named.
+                bool answered = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
+                if (answered && !dict.Keys.Any(k => string.Equals(k, "id", StringComparison.OrdinalIgnoreCase)))
+                    dict["id"] = AnswerUserId(_authMechanism.type, _enteredAuthValue);
                 return dict;
             }
 

@@ -483,14 +483,67 @@ public class AuthRetryTests : AbxrPlayModeTestBase
         Assert.AreEqual("learner-3", transport.LastPayload.authMechanism?["id"]);
     }
 
+    [UnityTest]
+    public IEnumerator SetUserData_AfterATextAnswer_WhenTheOrgKeepsNoPii_KeepsTheUserTheAnswerNamed()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "text", prompt = "Employee ID", domain = "" });
+        yield return AnswerThenSetUserData(transport, "Sam");
+
+        // lib-backend names a text answer's user by the answer as typed, and a custom sign-in's by its id (else email, name or
+        // username), dropping the user when there's none. With PII off it sends back no id for the SDK to resend.
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("Sam", transport.LastPayload.authMechanism?["id"]);
+        Assert.AreEqual("B", transport.LastPayload.authMechanism?["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_AfterAnEmailAnswer_WhenTheOrgKeepsNoPii_KeepsTheUserTheAnswerNamed()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "email", prompt = "Email", domain = "" });
+        yield return AnswerThenSetUserData(transport, " Sam@Example.com");
+
+        // lib-backend lowercases and trims an email answer before naming its user, but takes a custom sign-in's email as sent.
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("sam@example.com", transport.LastPayload.authMechanism?["id"]);
+        Assert.AreEqual("B", transport.LastPayload.authMechanism?["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_WithAnIdAfterAnAnswer_SendsTheAppsId()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "text", prompt = "Employee ID", domain = "" });
+        yield return AnswerThenSetUserData(transport, "Sam", id: "learner-7");
+
+        Assert.AreEqual("learner-7", transport.LastPayload.authMechanism?["id"]);
+    }
+
+    /// <summary>Signs in with the answer (the scripted success carries no userData, as lib-backend's does when the org keeps no PII), then sets a cohort and waits for the sync.</summary>
+    private IEnumerator AnswerThenSetUserData(ScriptedAuthTransport transport, string answer, string id = null)
+    {
+        bool reported = false;
+        bool? synced = null;
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted(answer);
+        Abxr.OnAuthCompleted += (success, error) => reported = success;
+        Abxr.OnUserDataSyncCompleted = (success, error) => synced = success;
+        transport.ConfigJson = "{}"; // a failed GET config treats the sign-in as none
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => reported, 10f);
+        Assert.IsTrue(reported, "The answer signs in.");
+        Assert.AreEqual(answer, transport.LastPayload.authMechanism?["prompt"]);
+
+        Abxr.SetUserData(id, new Dictionary<string, string> { ["cohort"] = "B" });
+        yield return WaitFor(() => synced.HasValue, 10f);
+        Assert.AreEqual(true, synced);
+    }
+
     /// <summary>Routes device auth through a transport that always answers with the given result, with valid-looking legacy credentials and a 1s base retry interval.</summary>
-    private ScriptedAuthTransport UseScriptedTransport(AuthTransportResult response)
+    private ScriptedAuthTransport UseScriptedTransport(AuthTransportResult response, AuthMechanism signIn = null)
     {
         var transport = new ScriptedAuthTransport(response);
         AbxrSubsystem.Instance.AuthServiceForTesting.SetTransportGetter(() => transport);
         SetRuntimeAuth(new RuntimeAuthConfig
         {
-            authMechanism = new AuthMechanism { type = "none", prompt = "", domain = "" },
+            authMechanism = signIn ?? new AuthMechanism { type = "none", prompt = "", domain = "" },
             useAppTokens = false,
             buildType = "development",
             appId = "12345678-1234-1234-1234-123456789012",
