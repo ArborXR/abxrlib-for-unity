@@ -522,6 +522,37 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator UserStorage_WrittenBeforeTheUserIsSynced_WaitsForTheSync()
+    {
+        // No sign-in policy: device auth signs in without a user, then SetUserData's sign-in names the one set offline.
+        CachePolicy("none");
+        _server.Respond = (path, body) =>
+        {
+            if (path == AuthPath && !_offline && body.Contains("\"custom\"") && body.Contains("sam"))
+            {
+                System.Threading.Thread.Sleep(3000); // the sync's answer is slow
+                return new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(userId: "user-sam"));
+            }
+            return Answer(path, body);
+        };
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Device authentication failed")));
+        _offline = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+
+        Abxr.SetUserId("sam");
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+        _offline = false;
+        yield return WaitFor(() => AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, 15f);
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend(); // while the sync is still out
+        yield return WaitFor(() => Queue.PendingLive(RecordStream.Storage) == 0, 10f);
+
+        Assert.AreEqual(0, Queue.PendingLive(RecordStream.Storage));
+        Assert.IsTrue(_server.Bodies(StoragePath).Any(b => b.Contains("\"level\":\"3\"") && b.Contains("\"scope\":\"user\"")),
+            "Sent once the sync named the user, not dropped as NoUser while it was out.");
+    }
+
+    [UnityTest]
     public IEnumerator UserStorage_WrittenBeforeASignInWithoutAUser_IsDropped_InsteadOfHoldingUpTheSession()
     {
         var sent = new List<AbxrObserver.SendResult>();

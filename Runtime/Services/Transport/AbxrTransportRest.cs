@@ -539,6 +539,8 @@ namespace AbxrLib.Runtime.Services.Transport
             float deadline = Time.realtimeSinceStartup + QuitFlushBudgetSeconds;
             foreach (var stream in new[] { RecordStream.Data, RecordStream.Storage })
             {
+                // Its user isn't known yet: the storage is sealed with the session, and the replay signs it in with its user.
+                if (stream == RecordStream.Storage && UserMayStillBeNamed(hasUser)) continue;
                 // A chunk already out holds the oldest records: sending from the acked offset would send them again. The
                 // rest of that stream is sealed with the session and replayed once the chunk has its answer.
                 if (IsLiveInFlight(stream)) continue;
@@ -594,6 +596,12 @@ namespace AbxrLib.Runtime.Services.Transport
 
         /// <summary>Whether the live session's token has a user, so it can send user-scope storage.</summary>
         private bool LiveSessionHasUser => AuthResponse.HasUser(_authService.ResponseData);
+
+        /// <summary>
+        /// The live session has no user yet, but a sign-in is out that may give it one: the user data set before it signed
+        /// in (SetUserData's sign-in, right after AuthSucceeded), or a token refresh. Storage waits for its answer.
+        /// </summary>
+        private bool UserMayStillBeNamed(bool hasUser) => !hasUser && _authService.IsAuthenticationAttemptActive;
 
         private void Acknowledge(RecordChunk chunk)
         {
@@ -663,6 +671,12 @@ namespace AbxrLib.Runtime.Services.Transport
             SetNextSend(stream, Time.time + Configuration.Instance.sendNextBatchWaitSeconds);
             if (!TryGetLiveToken(out string token, out string secret)) yield break;
             bool hasUser = LiveSessionHasUser;
+            if (storage && UserMayStillBeNamed(hasUser))
+            {
+                // Sending now would drop user entries the answer may yet have a user for. Try again shortly.
+                SetNextSend(stream, Time.time + 1f);
+                yield break;
+            }
 
             // The token belongs to the session that's live now. If the session ends between chunks, the next live session's
             // records wait for its own token.
