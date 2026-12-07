@@ -85,8 +85,40 @@ public class SessionReplayerTests
         }
     }
 
-    private static AuthTransportResult Token(string token) =>
-        new AuthTransportResult(true, "{\"token\":\"" + token + "\",\"secret\":\"secret-" + token + "\",\"appId\":\"a\"}", false, 200);
+    private static AuthTransportResult Token(string token, string userId = null) =>
+        new AuthTransportResult(true, "{\"token\":\"" + token + "\",\"secret\":\"secret-" + token + "\",\"appId\":\"a\""
+            + (userId != null ? ",\"userId\":\"" + userId + "\"" : "") + "}", false, 200);
+
+    /// <summary>Records a sealed session with storage writes only, from a launch that never signed in online.</summary>
+    private void SealedWithStorage(string sessionId, string email, params QueuedRecord[] storage)
+    {
+        _queue.SaveSignIn(new SavedSignIn
+        {
+            payload = new AuthPayload { sessionId = sessionId, deviceId = "device-1", buildType = "production" },
+            signedInOnline = false,
+            loginType = email != null ? "email" : null,
+            loginValue = email,
+            appKey = "app-1",
+            orgKey = "org-1",
+            instanceKey = ""
+        });
+        foreach (var record in storage) _queue.Add(sessionId, record);
+        _now = _now.AddMinutes(1);
+        _queue.SealLive();
+    }
+
+    private static QueuedRecord Storage(string name, string scope) =>
+        new QueuedRecord(QueuedKind.Storage, new StoragePayload
+        {
+            timestamp = "2026-10-29T12:00:00.000Z",
+            keepPolicy = "keepLatest",
+            name = name,
+            scope = scope,
+            data = new List<Dictionary<string, string>> { new Dictionary<string, string> { ["level"] = "3" } },
+            recordId = Guid.NewGuid().ToString()
+        });
+
+    private static string NameOf(QueuedRecord record) => ((StoragePayload)record.Payload).name;
 
     private static AuthTransportResult Status(long status, string body = "{\"detail\":\"no\"}", int retryAfter = 0) =>
         new AuthTransportResult(false, body, status == 401 || status == 403, status, false, retryAfter);
@@ -374,6 +406,60 @@ public class SessionReplayerTests
         Assert.AreEqual(1, _queue.PendingSessions, "Kept for the next run.");
     }
 
+    // ── Storage ──────────────────────────────────────────────
+
+    [Test]
+    public void StorageWrittenBeforeTheSignIn_UploadsUnderTheUserTheReplayNames()
+    {
+        SealedWithStorage("s1", "sam@example.com", Storage("progress", "user"), Storage("calibration", "device"));
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam"));
+
+        Run();
+
+        Assert.AreEqual("sam@example.com", _host.SignIns.Single().authMechanism["prompt"]);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual(RecordStream.Storage, upload.chunk.Stream);
+        CollectionAssert.AreEqual(new[] { "progress", "calibration" }, upload.chunk.Records.Select(NameOf));
+        Assert.AreEqual("t1", upload.token);
+        Assert.IsTrue(upload.hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void AReplayThatSignsInWithoutAUser_SaysSo_AndTheSessionIsStillDone()
+    {
+        SealedWithStorage("s1", null, Storage("progress", "user"), Storage("calibration", "device"));
+        _host.SignInResults.Enqueue(Token("t1"));
+
+        Run();
+
+        Assert.IsFalse(_host.Uploads.Single().hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions, "Not kept for another launch.");
+    }
+
+    [Test]
+    public void WithoutAUser_UserStorageIsLeftOut_AndEverythingElseSends()
+    {
+        var records = new List<QueuedRecord> { Storage("progress", "user"), Storage("calibration", "device"), Storage("score", "user") };
+
+        var sendable = AbxrTransportRest.Sendable(RecordStream.Storage, records, hasUser: false, out var noUser);
+
+        CollectionAssert.AreEqual(new[] { "calibration" }, sendable.Select(NameOf));
+        CollectionAssert.AreEqual(new[] { "progress", "score" }, noUser.Select(NameOf));
+    }
+
+    [Test]
+    public void WithAUser_OrForRecords_EverythingSends()
+    {
+        var storage = new List<QueuedRecord> { Storage("progress", "user"), Storage("calibration", "device") };
+        var events = new List<QueuedRecord> { new QueuedRecord(QueuedKind.Event, new EventPayload { name = "e", recordId = "r" }) };
+
+        Assert.AreSame(storage, AbxrTransportRest.Sendable(RecordStream.Storage, storage, hasUser: true, out var noUser));
+        Assert.IsNull(noUser);
+        Assert.AreSame(events, AbxrTransportRest.Sendable(RecordStream.Data, events, hasUser: false, out noUser));
+        Assert.IsNull(noUser);
+    }
+
     [Test]
     public void BuildPayload_MapsProductionCustomToProduction()
     {
@@ -388,7 +474,7 @@ public class SessionReplayerTests
         public readonly Queue<AuthTransportResult> SignInResults = new Queue<AuthTransportResult>();
         public readonly Queue<ChunkResult> UploadResults = new Queue<ChunkResult>();
         public readonly List<AuthPayload> SignIns = new List<AuthPayload>();
-        public readonly List<(RecordChunk chunk, string token)> Uploads = new List<(RecordChunk, string)>();
+        public readonly List<(RecordChunk chunk, string token, bool hasUser)> Uploads = new List<(RecordChunk, string, bool)>();
         public readonly List<float> Waits = new List<float>();
         public string Busy;
         public bool RevokeCalled;
@@ -405,9 +491,9 @@ public class SessionReplayerTests
             yield break;
         }
 
-        public IEnumerator Upload(RecordChunk chunk, string token, string secret, Action<ChunkResult> done)
+        public IEnumerator Upload(RecordChunk chunk, string token, string secret, bool hasUser, Action<ChunkResult> done)
         {
-            Uploads.Add((chunk, token));
+            Uploads.Add((chunk, token, hasUser));
             done(UploadResults.Count > 0 ? UploadResults.Dequeue() : new ChunkResult(ChunkOutcome.Done));
             yield break;
         }

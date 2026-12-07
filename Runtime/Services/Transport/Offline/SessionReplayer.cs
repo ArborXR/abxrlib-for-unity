@@ -13,7 +13,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     internal interface IReplayHost
     {
         IEnumerator SignIn(AuthPayload payload, Action<AuthTransportResult> done);
-        IEnumerator Upload(RecordChunk chunk, string token, string secret, Action<ChunkResult> done);
+        /// <summary>Uploads a chunk under the replayed session's token. hasUser: whether that session signed in with a user.</summary>
+        IEnumerator Upload(RecordChunk chunk, string token, string secret, bool hasUser, Action<ChunkResult> done);
         /// <summary>The live session's credentials (tokens, build type, instance id), or null when there are none to replay with.</summary>
         AuthPayload CurrentCredentials();
         /// <summary>True while a live send is out for this session's records.</summary>
@@ -131,6 +132,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
 
             string token = null, secret = null;
+            bool hasUser = false;
             bool signedInAgain = false;
             while (true)
             {
@@ -145,6 +147,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                         case SignInKind.Success:
                             token = outcome.Token;
                             secret = outcome.Secret;
+                            hasUser = outcome.HasUser;
                             break;
                         case SignInKind.RateLimited:
                             yield return _host.Wait(outcome.RetryAfterSeconds);
@@ -198,7 +201,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     yield break;
                 }
                 ChunkResult result = default;
-                yield return _host.Upload(chunk, token, secret, r => result = r);
+                yield return _host.Upload(chunk, token, secret, hasUser, r => result = r);
                 switch (result.Outcome)
                 {
                     case ChunkOutcome.Done:
@@ -256,6 +259,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             public SignInKind Kind;
             public string Token;
             public string Secret;
+            /// <summary>The sign-in named a user, so the session can send user-scope storage.</summary>
+            public bool HasUser;
             public int RetryAfterSeconds;
         }
 
@@ -285,7 +290,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     catch (JsonException) { /* handled below */ }
                     if (!string.IsNullOrEmpty(response?.Token) && !string.IsNullOrEmpty(response.Secret))
                     {
-                        done(new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret });
+                        done(new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = response.UserId != null });
                         yield break;
                     }
                     // The backend wants the user before it gives a token. Try again with the saved login, if there is one.
