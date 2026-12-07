@@ -286,6 +286,32 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator CachedEmailPolicy_EndedOffline_ReplaysTheAnswerThenTheUserDataTheAppSet()
+    {
+        yield return SignInOffline("sam@example.com");
+        string endedSession = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Abxr.SetUserData("learner-7", new Dictionary<string, string> { ["cohort"] = "B" });
+        Abxr.Event("recorded offline", null, sendTelemetry: false);
+
+        Abxr.EndSession();
+        Assert.AreEqual(endedSession, Queue.SealedSessions().Single().SessionId);
+        _offline = false;
+        SimulateAuth(); // the live session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        var replayed = _server.Bodies(AuthPath).Where(b => b.Contains("\"sessionId\":\"" + endedSession + "\"")).ToList();
+        var answer = replayed.FindIndex(b => b.Contains("\"type\":\"email\"") && b.Contains("sam@example.com"));
+        var userData = replayed.FindIndex(b => b.Contains("\"type\":\"custom\""));
+        Assert.GreaterOrEqual(answer, 0, "The ended session signs in with its answer.");
+        Assert.Greater(userData, answer, "lib-backend takes only the answer from an email sign-in, so the user data follows it.");
+        StringAssert.Contains("\"id\":\"learner-7\"", replayed[userData]);
+        StringAssert.Contains("\"cohort\":\"B\"", replayed[userData]);
+        StringAssert.Contains("\"email\":\"sam@example.com\"", replayed[userData]);
+        Assert.AreEqual(1, replayed.Count(b => b.Contains("\"type\":\"custom\"")), "The user data goes once.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("recorded offline")));
+    }
+
+    [UnityTest]
     public IEnumerator UserDataSetOffline_IsKeptWithTheSession_WhenDeviceAuthGetsThroughButTheAnswerDoesnt()
     {
         yield return SignInOffline("sam@example.com");

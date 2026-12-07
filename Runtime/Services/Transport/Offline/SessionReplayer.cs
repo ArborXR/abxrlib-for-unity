@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using AbxrLib.Runtime.Core;
 using AbxrLib.Runtime.Services.Auth;
 using AbxrLib.Runtime.Types;
@@ -140,7 +141,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 if (token == null)
                 {
                     SignInOutcome outcome = default;
-                    yield return SignInSession(session, credentials, o => outcome = o);
+                    yield return SignInSession(session, credentials, generation, o => outcome = o);
                     if (generation != _runGeneration) { keepGoing(false); yield break; }
                     switch (outcome.Kind)
                     {
@@ -269,9 +270,10 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// user again, and then the saved answer or user data goes too). If that keeps no user but the session saved one
         /// (user data set before it signed in, whose sign-in never got through), it signs in once more with it, so its user
         /// storage has a user. A session that never signed in online replays with its saved answer, or its user data, as the
-        /// auth mechanism.
+        /// auth mechanism. User data the backend doesn't have yet follows as a custom sign-in (SignInUserData): after an email
+        /// or text answer, or after a device-only sign-in that kept the session's user.
         /// </summary>
-        private IEnumerator SignInSession(StoredSession session, AuthPayload credentials, Action<SignInOutcome> done)
+        private IEnumerator SignInSession(StoredSession session, AuthPayload credentials, int generation, Action<SignInOutcome> done)
         {
             var signIn = session.SignIn;
             var userMechanism = UserMechanism(signIn);
@@ -280,6 +282,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             var failure = new SignInOutcome { Kind = SignInKind.Refused };
             for (int attempt = 0; attempt < 2; attempt++)
             {
+                // Cancelled (the queue or pairing was cleared): send nothing more for this session. The caller stops.
+                if (generation != _runGeneration) break;
                 bool withUser = !deviceOnlyFirst || attempt == 1;
                 if (withUser && userMechanism == null) break;
                 var payload = BuildPayload(signIn, credentials, withUser ? userMechanism : null);
@@ -289,13 +293,18 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
                 if (result.Success)
                 {
-                    AuthResponse response = null;
-                    try { response = JsonConvert.DeserializeObject<AuthResponse>(result.Body); }
-                    catch (JsonException) { /* handled below */ }
-                    if (!string.IsNullOrEmpty(response?.Token) && !string.IsNullOrEmpty(response.Secret))
+                    var response = SignedInResponse(result);
+                    if (response != null)
                     {
-                        var success = new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = AuthResponse.HasUser(response) };
+                        var success = Succeeded(response);
                         if (!withUser && !success.HasUser && userMechanism != null) { withoutUser = success; continue; }
+                        // A custom sign-in already carried the user data. A device-only one that comes back without user data
+                        // (the org keeps no PII) can't say whether the backend has it, and a custom sign-in could only change
+                        // the user there.
+                        bool userDataMayBeMissing = withUser ? HasAnswer(signIn) : response.UserData != null;
+                        var userData = userDataMayBeMissing ? UserDataMechanism(signIn, response.UserData) : null;
+                        if (userData != null && generation == _runGeneration)
+                            yield return SignInUserData(session, credentials, userData, success, o => success = o);
                         done(success);
                         yield break;
                     }
@@ -308,6 +317,46 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             // The backend refused the saved user: the session still goes, under the token it got without one.
             done(withoutUser.HasValue && failure.Kind == SignInKind.Refused ? withoutUser.Value : failure);
         }
+
+        /// <summary>
+        /// Sends the user data the app set that the session's sign-in didn't carry: lib-backend takes only the answer from an
+        /// email or text sign-in, and a device-only one sends none. It goes as a custom sign-in, as the live session's
+        /// SetUserData re-auth sends it. Each sign-in replaces the session's last token, so the records go under this one. A
+        /// refusal changes nothing on the backend, so the earlier sign-in stands; anything else is tried again later, earlier
+        /// sign-in and all, so the session doesn't upload without its user data.
+        /// </summary>
+        private IEnumerator SignInUserData(StoredSession session, AuthPayload credentials, Dictionary<string, string> userData,
+            SignInOutcome answered, Action<SignInOutcome> done)
+        {
+            AuthTransportResult result = default;
+            yield return _host.SignIn(BuildPayload(session.SignIn, credentials, userData), r => result = r);
+            if (result.ServerDate.HasValue) AbxrAuthService.RecordServerDate(result.ServerDate.Value);
+            if (result.Success)
+            {
+                var response = SignedInResponse(result);
+                done(response != null ? Succeeded(response) : answered);
+                yield break;
+            }
+            var failure = Classify(result, credentials);
+            if (failure.Kind == SignInKind.Refused)
+            {
+                Logcat.Warning($"The backend refused the user data for offline session {session.SessionId}. Its records upload without it.");
+                failure = answered;
+            }
+            done(failure);
+        }
+
+        /// <summary>A sign-in answer with a token and secret. Null when the backend wants the user first.</summary>
+        private static AuthResponse SignedInResponse(AuthTransportResult result)
+        {
+            AuthResponse response = null;
+            try { response = JsonConvert.DeserializeObject<AuthResponse>(result.Body); }
+            catch (JsonException) { /* no token */ }
+            return !string.IsNullOrEmpty(response?.Token) && !string.IsNullOrEmpty(response.Secret) ? response : null;
+        }
+
+        private static SignInOutcome Succeeded(AuthResponse response) =>
+            new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = AuthResponse.HasUser(response) };
 
         private SignInOutcome Classify(AuthTransportResult result, AuthPayload credentials)
         {
@@ -330,11 +379,43 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             {
                 var dict = new Dictionary<string, string> { ["type"] = "custom", ["inputSource"] = "user" };
                 foreach (var kv in signIn.userData)
-                    if (kv.Key != "type" && kv.Key != "prompt" && kv.Key != "inputSource") dict[kv.Key] = kv.Value;
+                    if (!IsMechanismKey(kv.Key)) dict[kv.Key] = kv.Value;
                 return dict;
             }
             return null;
         }
+
+        internal static bool HasAnswer(SavedSignIn signIn) => !string.IsNullOrEmpty(signIn.loginType) && !string.IsNullOrEmpty(signIn.loginValue);
+
+        /// <summary>
+        /// The custom sign-in that sends the user data the app set: the backend's user data, the email or text answer if
+        /// there was one, then the app's, merged as the live session's AuthSucceeded does before it syncs user data set
+        /// offline. Null when the backend already has everything the app set.
+        /// </summary>
+        internal static Dictionary<string, string> UserDataMechanism(SavedSignIn signIn, Dictionary<string, string> backendUserData)
+        {
+            if (signIn.userData == null) return null;
+            var known = backendUserData != null ? new Dictionary<string, string>(backendUserData) : new Dictionary<string, string>();
+            // The live session adds the answer to the backend's user data when it signs in.
+            if (HasAnswer(signIn)) known[signIn.loginType == "email" ? "email" : "text"] = signIn.loginValue;
+            bool addsAnything = false;
+            foreach (var kv in signIn.userData)
+                if (!IsMechanismKey(kv.Key) && (!known.TryGetValue(kv.Key, out var value) || value != kv.Value)) addsAnything = true;
+            if (!addsAnything) return null;
+            var dict = new Dictionary<string, string> { ["type"] = "custom", ["inputSource"] = "user" };
+            foreach (var kv in known)
+                if (!IsMechanismKey(kv.Key)) dict[kv.Key] = kv.Value;
+            foreach (var kv in signIn.userData)
+                if (!IsMechanismKey(kv.Key)) dict[kv.Key] = kv.Value;
+            // lib-backend names a custom sign-in's user from its id (else email, name or username) and drops the user it had
+            // when there's none. When the org keeps no PII it sends back no id, so keep the user the answer named.
+            if (HasAnswer(signIn) && !dict.Keys.Any(k => string.Equals(k, "id", StringComparison.OrdinalIgnoreCase)))
+                dict["id"] = AbxrAuthService.AnswerUserId(signIn.loginType, signIn.loginValue);
+            return dict;
+        }
+
+        /// <summary>The auth mechanism's own keys, which user data can't overwrite.</summary>
+        private static bool IsMechanismKey(string key) => key == "type" || key == "prompt" || key == "inputSource";
 
         /// <summary>The saved sign-in with today's credentials. The live session's payload and auth state are untouched.</summary>
         internal static AuthPayload BuildPayload(SavedSignIn signIn, AuthPayload credentials, Dictionary<string, string> authMechanism)
