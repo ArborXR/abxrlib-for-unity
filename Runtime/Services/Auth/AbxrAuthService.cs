@@ -224,8 +224,10 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _offlineSignInReported;
         /// <summary>The offline sign-in was skipped (guest access), so the online one skips the prompt too.</summary>
         private bool _offlineSignInSkipped;
-        /// <summary>What SetUserData added after an offline sign-in, synced once the session signs in online.</summary>
+        /// <summary>What SetUserData added before the session signed in online, synced once it does.</summary>
         private Dictionary<string, string> _offlineUserData;
+        /// <summary>The session's device authentication hasn't finished: its first request is out, or it's retrying offline.</summary>
+        private bool _deviceAuthPending;
 
         /// <summary>The App Token a pairing redeem proves the build with. Empty in legacy (app id) mode, which can't pair.</summary>
         internal string AppTokenForPairing => _runtimeAuth.useAppTokens ? _runtimeAuth.appToken ?? "" : "";
@@ -767,6 +769,7 @@ namespace AbxrLib.Runtime.Services.Auth
             }
             if (deviceAuth)
             {
+                _deviceAuthPending = true;
                 yield return _runner.StartCoroutine(AuthRequestCoroutine((ok, err) =>
                 {
                     authOk = ok;
@@ -787,6 +790,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 }));
                 // EndSession or StartNewSession cleared the session this attempt belonged to (possibly while it was retrying).
                 if (generation != _sessionGeneration) yield break;
+                _deviceAuthPending = false;
                 if (!authOk)
                 {
                     _attemptActive = false;
@@ -1547,6 +1551,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _offlineSignInReported = false;
             _offlineSignInSkipped = false;
             _offlineUserData = null;
+            _deviceAuthPending = false;
             _deviceAuthDeferredByHandoff = false;
             _handoffSessionJson = null;
             _handoffSessionId = null;
@@ -1841,9 +1846,10 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="additionalUserData">Optional key-value pairs to merge with existing UserData (overwrites existing keys). May be empty to clear all userData.</param>
         public void SetUserData(string id = null, Dictionary<string, string> additionalUserData = null)
         {
-            if (!Authenticated && _offlineSignInReported)
+            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending))
             {
-                // Signed in offline: keep it with the session (a replay sends it) and sync it once online.
+                // Signed in offline, or device auth is still out or retrying offline (an app with no login records anyway):
+                // keep it with the session (a replay sends it) and sync it once the session signs in.
                 _offlineUserData ??= new Dictionary<string, string>();
                 if (!string.IsNullOrEmpty(id)) _offlineUserData["id"] = id;
                 if (additionalUserData != null)
@@ -1851,7 +1857,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 _userData ??= new Dictionary<string, string>();
                 foreach (var kvp in _offlineUserData) _userData[kvp.Key] = kvp.Value;
                 SaveSignIn();
-                Logcat.Info("Offline: the user data is saved with the session and synced once the device is online.");
+                Logcat.Info("Not signed in yet: the user data is saved with the session and synced once it signs in.");
                 return;
             }
             if (!Authenticated)
