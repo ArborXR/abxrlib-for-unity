@@ -332,6 +332,16 @@ public class AbxrObserverRestTests : AbxrPlayModeTestBase
         Assert.AreEqual(AbxrObserver.DropReason.NoUser, record.DropReason);
     }
 
+    [Test]
+    public void UserStorage_WithAnEmptyUserId_ReportsNoUser()
+    {
+        // A handed-over session with no user carries an empty UserId.
+        SimulateAuth(BuildTestAuthResponse(userId: ""));
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+
+        Assert.AreEqual(AbxrObserver.DropReason.NoUser, Single("progress").DropReason);
+    }
+
     [UnityTest]
     public IEnumerator Storage_Accepted_ReportsSent()
     {

@@ -593,7 +593,7 @@ namespace AbxrLib.Runtime.Services.Transport
         }
 
         /// <summary>Whether the live session's token has a user, so it can send user-scope storage.</summary>
-        private bool LiveSessionHasUser => _authService.ResponseData?.UserId != null;
+        private bool LiveSessionHasUser => AuthResponse.HasUser(_authService.ResponseData);
 
         private void Acknowledge(RecordChunk chunk)
         {

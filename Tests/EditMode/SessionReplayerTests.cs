@@ -438,6 +438,17 @@ public class SessionReplayerTests
     }
 
     [Test]
+    public void ASignInWithAnEmptyUserId_HasNoUser()
+    {
+        SealedWithStorage("s1", null, Storage("progress", "user"));
+        _host.SignInResults.Enqueue(Token("t1", userId: ""));
+
+        Run();
+
+        Assert.IsFalse(_host.Uploads.Single().hasUser);
+    }
+
+    [Test]
     public void WithoutAUser_UserStorageIsLeftOut_AndEverythingElseSends()
     {
         var records = new List<QueuedRecord> { Storage("progress", "user"), Storage("calibration", "device"), Storage("score", "user") };

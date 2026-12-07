@@ -290,7 +290,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     catch (JsonException) { /* handled below */ }
                     if (!string.IsNullOrEmpty(response?.Token) && !string.IsNullOrEmpty(response.Secret))
                     {
-                        done(new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = response.UserId != null });
+                        done(new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = AuthResponse.HasUser(response) });
                         yield break;
                     }
                     // The backend wants the user before it gives a token. Try again with the saved login, if there is one.

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using AbxrLib.Runtime.Core;
 using AbxrLib.Runtime.Services.Auth;
 using AbxrLib.Runtime.Services.Transport;
+using AbxrLib.Runtime.Types;
 using UnityEngine;
 
 namespace AbxrLib.Runtime.Services.Data
@@ -53,7 +54,7 @@ namespace AbxrLib.Runtime.Services.Data
             if (!_isRecording()) return AbxrObserver.DropReason.NotRecording;
             if (!_authService.Authenticated)
                 return transport == null || transport.IsServiceTransport ? AbxrObserver.DropReason.NotAuthenticated : AbxrObserver.DropReason.None;
-            return scope == Abxr.StorageScope.User && _authService.ResponseData?.UserId == null
+            return scope == Abxr.StorageScope.User && !AuthResponse.HasUser(_authService.ResponseData)
                 ? AbxrObserver.DropReason.NoUser
                 : AbxrObserver.DropReason.None;
         }
