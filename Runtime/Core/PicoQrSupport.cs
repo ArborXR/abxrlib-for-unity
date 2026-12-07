@@ -23,8 +23,8 @@ namespace AbxrLib.Runtime.Core
         /// <summary>The lowest PICO 4 Ultra system version the reader is offered on.</summary>
         internal static readonly Version MinimumSystemVersion = new Version(5, 13, 0);
 
-        // The first dotted number that isn't part of a longer one: "5.15.5", "5.9.9.0".
-        private static readonly Regex SystemVersionPattern = new Regex(@"(?<![\d.])(\d+)\.(\d+)(?:\.(\d+))?");
+        // The client's rule (PicoOsVersion.tryParse): three or more dotted numbers and nothing else.
+        private static readonly Regex SystemVersionPattern = new Regex(@"^[0-9]+(\.[0-9]+){2,}\z");
 
         /// <summary>
         /// True when this headset can scan. <paramref name="product"/> is everything known about the model (PXR_System's
@@ -39,15 +39,15 @@ namespace AbxrLib.Runtime.Core
                 return false;
             }
 
-            if (!TryParseSystemVersion(systemVersion, out Version version))
+            if (!TryParseSystemVersion(systemVersion, out Version version, out bool isPreRelease))
             {
                 reason = $"the PICO system version couldn't be read from '{systemVersion}'.";
                 return false;
             }
 
-            if (version < MinimumSystemVersion)
+            if (version < MinimumSystemVersion || (isPreRelease && version == MinimumSystemVersion))
             {
-                reason = $"QR scanning needs PICO system version {MinimumSystemVersion} or later (this headset has {version}).";
+                reason = $"QR scanning needs PICO system version {MinimumSystemVersion} or later (this headset has {systemVersion}).";
                 return false;
             }
 
@@ -63,20 +63,24 @@ namespace AbxrLib.Runtime.Core
             return p.Contains("a9210") || (p.Contains("pico") && p.Contains("ultra"));
         }
 
-        /// <summary>Reads major.minor[.patch] from a PICO system version such as "5.15.5" or "5.9.9.0".</summary>
-        internal static bool TryParseSystemVersion(string systemVersion, out Version version)
+        /// <summary>
+        /// Reads a PICO system version the way the client's PicoOsVersion.tryParse does: "5.13.4" or "5.9.9.0", and nothing
+        /// else. Any numbers after the third, other than a lone trailing 0, mark a pre-release, which comes just before its
+        /// major.minor.patch ("4.6.13.5" is below 4.6.13). <paramref name="version"/> is the major.minor.patch.
+        /// </summary>
+        internal static bool TryParseSystemVersion(string systemVersion, out Version version, out bool isPreRelease)
         {
             version = null;
-            if (string.IsNullOrEmpty(systemVersion)) return false;
+            isPreRelease = false;
+            if (string.IsNullOrEmpty(systemVersion) || !SystemVersionPattern.IsMatch(systemVersion)) return false;
 
-            Match match = SystemVersionPattern.Match(systemVersion);
-            if (!match.Success) return false;
+            string[] parts = systemVersion.Split('.');
+            var numbers = new int[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+                if (!TryParsePart(parts[i], out numbers[i])) return false;
 
-            if (!TryParsePart(match.Groups[1].Value, out int major) || !TryParsePart(match.Groups[2].Value, out int minor)) return false;
-            int patch = 0;
-            if (match.Groups[3].Success && !TryParsePart(match.Groups[3].Value, out patch)) return false;
-
-            version = new Version(major, minor, patch);
+            version = new Version(numbers[0], numbers[1], numbers[2]);
+            isPreRelease = parts.Length > 4 || (parts.Length == 4 && numbers[3] != 0);
             return true;
         }
 
