@@ -214,6 +214,52 @@ public class SessionReplayerTests
         Assert.AreEqual(0, _queue.PendingSessions);
     }
 
+    [Test]
+    public void ASignInThatKeepsNoUser_SignsInAgainWithTheSavedUser()
+    {
+        // The user data set before the session signed in never reached the backend (the session ended first).
+        Sealed("online", signedInOnline: true, loginType: "text", loginValue: "Sam");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-sam"));
+
+        Run();
+
+        Assert.AreEqual(2, _host.SignIns.Count);
+        Assert.IsNull(_host.SignIns[0].authMechanism);
+        Assert.AreEqual("Sam", _host.SignIns[1].authMechanism["prompt"]);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t2", upload.token);
+        Assert.IsTrue(upload.hasUser);
+    }
+
+    [Test]
+    public void IfTheBackendRefusesTheSavedUser_TheSessionGoesWithoutOne()
+    {
+        Sealed("online", signedInOnline: true, loginType: "text", loginValue: "Sam");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(422));
+
+        Run();
+
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t1", upload.token);
+        Assert.IsFalse(upload.hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void IfTheSignInWithTheSavedUserFailsForNow_TheSessionWaits()
+    {
+        Sealed("online", signedInOnline: true, loginType: "text", loginValue: "Sam");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(503));
+
+        Run();
+
+        Assert.IsEmpty(_host.Uploads, "Tried again later instead of sent without its user.");
+        Assert.AreEqual(1, _queue.PendingSessions);
+    }
+
     // ── Answers ──────────────────────────────────────────────
 
     [Test]

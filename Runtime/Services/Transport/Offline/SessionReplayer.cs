@@ -266,14 +266,18 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         /// <summary>
         /// A session that signed in online replays without its login (INS-527 keeps its user; today's backend asks for the
-        /// user again, and then the saved answer or user data goes too). A session that never signed in online replays with
-        /// its saved answer, or its user data, as the auth mechanism.
+        /// user again, and then the saved answer or user data goes too). If that keeps no user but the session saved one
+        /// (user data set before it signed in, whose sign-in never got through), it signs in once more with it, so its user
+        /// storage has a user. A session that never signed in online replays with its saved answer, or its user data, as the
+        /// auth mechanism.
         /// </summary>
         private IEnumerator SignInSession(StoredSession session, AuthPayload credentials, Action<SignInOutcome> done)
         {
             var signIn = session.SignIn;
             var userMechanism = UserMechanism(signIn);
             bool deviceOnlyFirst = signIn.signedInOnline || userMechanism == null;
+            SignInOutcome? withoutUser = null;
+            var failure = new SignInOutcome { Kind = SignInKind.Refused };
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 bool withUser = !deviceOnlyFirst || attempt == 1;
@@ -290,41 +294,31 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     catch (JsonException) { /* handled below */ }
                     if (!string.IsNullOrEmpty(response?.Token) && !string.IsNullOrEmpty(response.Secret))
                     {
-                        done(new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = AuthResponse.HasUser(response) });
+                        var success = new SignInOutcome { Kind = SignInKind.Success, Token = response.Token, Secret = response.Secret, HasUser = AuthResponse.HasUser(response) };
+                        if (!withUser && !success.HasUser && userMechanism != null) { withoutUser = success; continue; }
+                        done(success);
                         yield break;
                     }
                     // The backend wants the user before it gives a token. Try again with the saved login, if there is one.
                     continue;
                 }
-                if (result.StatusCode == 429)
-                {
-                    done(new SignInOutcome { Kind = SignInKind.RateLimited, RetryAfterSeconds = result.RetryAfterSeconds > 0 ? result.RetryAfterSeconds : 60 });
-                    yield break;
-                }
-                if (result.NetworkError || result.StatusCode == 0)
-                {
-                    done(new SignInOutcome { Kind = SignInKind.NoConnection });
-                    yield break;
-                }
-                if (result.StatusCode == 408 || result.StatusCode >= 500)
-                {
-                    done(new SignInOutcome { Kind = SignInKind.Offline });
-                    yield break;
-                }
-                if (_host.IsRevokedInstance(result))
-                {
-                    done(new SignInOutcome { Kind = SignInKind.Revoked });
-                    yield break;
-                }
-                // Offline RFC D5: a suspended instance (403) keeps its sessions on disk.
-                if (result.StatusCode == 403 && !string.IsNullOrEmpty(credentials.appInstanceToken))
-                {
-                    done(new SignInOutcome { Kind = SignInKind.Suspended });
-                    yield break;
-                }
+                failure = Classify(result, credentials);
                 break;
             }
-            done(new SignInOutcome { Kind = SignInKind.Refused });
+            // The backend refused the saved user: the session still goes, under the token it got without one.
+            done(withoutUser.HasValue && failure.Kind == SignInKind.Refused ? withoutUser.Value : failure);
+        }
+
+        private SignInOutcome Classify(AuthTransportResult result, AuthPayload credentials)
+        {
+            if (result.StatusCode == 429)
+                return new SignInOutcome { Kind = SignInKind.RateLimited, RetryAfterSeconds = result.RetryAfterSeconds > 0 ? result.RetryAfterSeconds : 60 };
+            if (result.NetworkError || result.StatusCode == 0) return new SignInOutcome { Kind = SignInKind.NoConnection };
+            if (result.StatusCode == 408 || result.StatusCode >= 500) return new SignInOutcome { Kind = SignInKind.Offline };
+            if (_host.IsRevokedInstance(result)) return new SignInOutcome { Kind = SignInKind.Revoked };
+            // Offline RFC D5: a suspended instance (403) keeps its sessions on disk.
+            if (result.StatusCode == 403 && !string.IsNullOrEmpty(credentials.appInstanceToken)) return new SignInOutcome { Kind = SignInKind.Suspended };
+            return new SignInOutcome { Kind = SignInKind.Refused };
         }
 
         /// <summary>The saved login as an auth mechanism: the email or text answer, else the user data. Null when there's neither.</summary>
