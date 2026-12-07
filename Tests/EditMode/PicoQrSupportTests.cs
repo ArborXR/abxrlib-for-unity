@@ -84,7 +84,7 @@ public class PicoQrSupportTests
     public void IsQrScanSupported_HidesOnTheUltraBelow5_13(string systemVersion)
     {
         Assert.IsFalse(PicoQrSupport.IsQrScanSupported(Pico4UltraEnterprise, systemVersion, out string reason), systemVersion);
-        StringAssert.Contains("5.13.0", reason);
+        StringAssert.Contains("below 5.13.0", reason);
     }
 
     [TestCase("5.11.0")]
@@ -92,7 +92,7 @@ public class PicoQrSupportTests
     public void IsQrScanSupported_HidesOnThePico4Enterprise_AtAnyVersion(string systemVersion)
     {
         Assert.IsFalse(PicoQrSupport.IsQrScanSupported("PICO 4 Enterprise Pico A8E50", systemVersion, out string reason));
-        StringAssert.Contains("PICO 4 Ultra", reason);
+        StringAssert.Contains("isn't a PICO 4 Ultra", reason);
     }
 
     [TestCase(null)]
@@ -101,5 +101,15 @@ public class PicoQrSupportTests
     {
         Assert.IsFalse(PicoQrSupport.IsQrScanSupported(Pico4UltraEnterprise, systemVersion, out string reason));
         StringAssert.Contains("couldn't be read", reason);
+    }
+
+    // The reader logs these after "QR code scanning isn't offered: ", so they all read "the <what> <why> (<seen>)."
+    [TestCase("PICO 4 Enterprise Pico A8E50", "5.20.0")]
+    [TestCase(Pico4UltraEnterprise, "Unknown")]
+    [TestCase(Pico4UltraEnterprise, "5.12.6")]
+    public void IsQrScanSupported_ReasonsReadTheSameWay(string product, string systemVersion)
+    {
+        Assert.IsFalse(PicoQrSupport.IsQrScanSupported(product, systemVersion, out string reason));
+        StringAssert.IsMatch(@"^the [^()]+ \(.+\)\.$", reason);
     }
 }

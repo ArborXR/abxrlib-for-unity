@@ -35,19 +35,19 @@ namespace AbxrLib.Runtime.Core
         {
             if (!IsPico4Ultra(product))
             {
-                reason = $"PICO's camera API needs a PICO 4 Ultra (this headset reports '{product}').";
+                reason = $"the headset isn't a PICO 4 Ultra (it reports '{product}').";
                 return false;
             }
 
             if (!TryParseSystemVersion(systemVersion, out Version version, out bool isPreRelease))
             {
-                reason = $"the PICO system version couldn't be read from '{systemVersion}'.";
+                reason = $"the PICO system version couldn't be read (Build.DISPLAY is '{systemVersion}').";
                 return false;
             }
 
             if (version < MinimumSystemVersion || (isPreRelease && version == MinimumSystemVersion))
             {
-                reason = $"QR scanning needs PICO system version {MinimumSystemVersion} or later (this headset has {systemVersion}).";
+                reason = $"the PICO system version is below {MinimumSystemVersion} (it's {systemVersion}).";
                 return false;
             }
 
