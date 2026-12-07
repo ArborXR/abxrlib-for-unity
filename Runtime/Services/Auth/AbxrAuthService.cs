@@ -436,12 +436,20 @@ namespace AbxrLib.Runtime.Services.Auth
             var transport = _getTransport?.Invoke();
             if (transport == null || transport.IsServiceTransport) return;
             bool hasLogin = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
+            // A sign-in answer replaces _userData with the backend's, so user data set offline that AuthSucceeded hasn't
+            // synced yet is kept from _offlineUserData.
+            var userData = _userData != null ? new Dictionary<string, string>(_userData) : null;
+            if (_offlineUserData != null)
+            {
+                userData ??= new Dictionary<string, string>();
+                foreach (var kvp in _offlineUserData) userData[kvp.Key] = kvp.Value;
+            }
             transport.SaveSignIn(new SavedSignIn
             {
                 payload = SavedSignIn.WithoutCredentials(_payload),
                 loginType = hasLogin ? _authMechanism.type : null,
                 loginValue = hasLogin ? _enteredAuthValue : null,
-                userData = _userData != null ? new Dictionary<string, string>(_userData) : null,
+                userData = userData,
                 signedInOnline = _signedInOnline,
                 appKey = SavedSignIn.AppKeyOf(_payload),
                 orgKey = SavedSignIn.OrgKeyOf(_payload),

@@ -286,6 +286,27 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator UserDataSetOffline_IsKeptWithTheSession_WhenDeviceAuthGetsThroughButTheAnswerDoesnt()
+    {
+        yield return SignInOffline("sam@example.com");
+        Abxr.OnInputRequested = (type, prompt, domain, error) => { }; // nobody answers the prompt again
+        Abxr.SetUserData("learner-7", new Dictionary<string, string> { ["cohort"] = "B" });
+        _server.Respond = (path, body) => path == AuthPath && !_offline && body.Contains("\"type\":\"email\"")
+            ? new LocalRestServer.Answer(503)
+            : Answer(path, body);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Authentication failed")));
+        _offline = false;
+        yield return WaitFor(() => _reports.Count > 1, 15f);
+        Assert.AreEqual(false, _reports.Last().success, "Device auth got through; the answer didn't.");
+
+        Abxr.EndSession();
+
+        var userData = Queue.SealedSessions().Single().SignIn.userData;
+        Assert.AreEqual("learner-7", userData["id"], "Device auth's answer replaced the session's user data, but not what the app set offline.");
+        Assert.AreEqual("B", userData["cohort"]);
+    }
+
+    [UnityTest]
     public IEnumerator OfflinePromptStillOpen_WhenTheSessionSignsInOnline_ReportsOnceAndClosesIt()
     {
         CachePolicy("email");
