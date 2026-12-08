@@ -47,6 +47,12 @@ namespace AbxrLib.Runtime.Services.Auth
         public bool Authenticated { get; private set; }
         public AuthResponse ResponseData { get; private set; } = new();
 
+        /// <summary>
+        /// This session's device sign-in got a token, which proves the connection. The PIN or email step may still be open:
+        /// <see cref="Authenticated"/> waits for it, but replaying earlier sessions doesn't need it.
+        /// </summary>
+        internal bool DeviceSignedIn => !string.IsNullOrEmpty(ResponseData?.Token) && !string.IsNullOrEmpty(ResponseData?.Secret);
+
         // ── Constants ────────────────────────────────────────────────
         private const float ReAuthPollSeconds = 60f;
         private const int ReAuthThresholdSeconds = 120;

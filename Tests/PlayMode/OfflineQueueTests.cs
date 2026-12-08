@@ -494,6 +494,41 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsFalse(prompted, "A PIN is checked by the backend, so there's nothing to ask offline.");
     }
 
+    [UnityTest]
+    public IEnumerator PinSessionEndedOffline_UploadsWhileTheNextLaunchWaitsForAPin()
+    {
+        CachePolicy("assessmentPin");
+        _configBody = "{\"authMechanism\":{\"type\":\"assessmentPin\",\"prompt\":\"Enter your PIN\",\"domain\":\"\"}}";
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted("123456");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, 10f);
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "The learner signs in with the PIN from the LMS.");
+        string ended = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        _offline = true;
+        Abxr.Event("scored_offline", null, sendTelemetry: false);
+        Abxr.EndSession();
+        Assert.AreEqual(1, Queue.SealedSessions().Count);
+
+        // The learner opens the app again online, but has no new PIN: the LMS shows the activity as incomplete.
+        Relaunch();
+        CachePolicy("assessmentPin");
+        _offline = false;
+        bool prompted = false;
+        Abxr.OnInputRequested = (type, prompt, domain, error) => prompted = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompted, 10f);
+        Assert.IsTrue(prompted, "The PIN pad is up.");
+        Abxr.Event("live_before_the_pin", null, sendTelemetry: false);
+
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "The ended session replayed without waiting for the PIN.");
+        Assert.IsFalse(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "The PIN pad is still open.");
+        Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ended + "\"")), "It signs in again as itself.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("scored_offline")));
+        Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("live_before_the_pin")), "The live session still waits for its sign-in.");
+    }
+
     // ── Cached telemetry setting (D4) ────────────────────────
 
     [UnityTest]

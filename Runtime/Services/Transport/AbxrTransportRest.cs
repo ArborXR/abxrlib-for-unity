@@ -955,7 +955,9 @@ namespace AbxrLib.Runtime.Services.Transport
         {
 #if !(UNITY_WEBGL && !UNITY_EDITOR)
             // A token for the live session is the proof of connection: replay never runs before the live device auth succeeds.
-            if (_replayer == null || _replayer.IsRunning || !TryGetLiveToken(out _, out _)) return;
+            // It doesn't wait for the PIN or email step, which a learner may not be able to finish: each replayed session
+            // signs in as itself, so a session that ended offline uploads (and reaches its LMS) as soon as the app is online.
+            if (_replayer == null || _replayer.IsRunning || !_authService.DeviceSignedIn) return;
             if (!_replayer.ShouldRun(Time.realtimeSinceStartup)) return;
             _replayCoroutine = _runner.StartCoroutine(RunReplay());
 #endif
