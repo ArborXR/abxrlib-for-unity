@@ -131,6 +131,28 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator ReplayedSession_SendsItsBacklogInReplaySizedChunks()
+    {
+        _offline = true;
+        SimulateAuth();
+        int backlog = AbxrTransportRest.ReplayDataChunkSize + 10;
+        for (int i = 0; i < backlog; i++) Abxr.Event("backlog_" + i, null, sendTelemetry: false);
+        Abxr.EndSession();
+        Assert.AreEqual(1, Queue.SealedSessions().Count);
+        int triedOffline = _server.Bodies(DataPath).Count; // the EndSession flush's refused attempt
+
+        _offline = false;
+        SimulateAuth(); // the live session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 20f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Replayed and deleted.");
+        var replayed = _server.Bodies(DataPath).Skip(triedOffline).Where(b => b.Contains("\"backlog_")).ToList();
+        Assert.AreEqual(backlog, replayed.Sum(b => Regex.Matches(b, "\"backlog_").Count), "Every record went up.");
+        Assert.AreEqual(2, replayed.Count, "Replay sends far more than the live chunk size per request.");
+        Assert.AreEqual(AbxrTransportRest.ReplayDataChunkSize, replayed.Max(b => Regex.Matches(b, "\"recordId\"").Count));
+    }
+
+    [UnityTest]
     public IEnumerator EndSession_WhileAChunkIsOut_DoesNotSendItsRecordsAgain()
     {
         SimulateAuth();

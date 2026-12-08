@@ -319,6 +319,16 @@ namespace AbxrLib.Runtime.Services.Transport
             ? Configuration.Instance.storageEntriesPerSendAttempt
             : Configuration.Instance.dataEntriesPerSendAttempt);
 
+        /// <summary>
+        /// Records per request when a session recorded earlier is replayed. lib-backend allows each session 30 data requests a
+        /// minute, so at the live size an hour of headset tracking (about 22,000 records) takes over 20 minutes to upload.
+        /// A request the backend finds too large (413) is split in halves, so a big chunk can't hold anything up.
+        /// </summary>
+        internal const int ReplayDataChunkSize = 256;
+
+        private static int ReplayChunkSize(RecordStream stream) =>
+            stream == RecordStream.Storage ? ChunkSize(stream) : Math.Max(ChunkSize(stream), ReplayDataChunkSize);
+
         /// <summary>Sends at the next tick, and writes buffered records to disk now (the app may be losing focus or going to sleep).</summary>
         public void ForceSend()
         {
@@ -983,7 +993,7 @@ namespace AbxrLib.Runtime.Services.Transport
 
             public void RevokePairing() => _transport._authService.RevokePairingFromReplay();
 
-            public int ChunkSize(RecordStream stream) => AbxrTransportRest.ChunkSize(stream);
+            public int ChunkSize(RecordStream stream) => AbxrTransportRest.ReplayChunkSize(stream);
 
             public float Now => Time.realtimeSinceStartup;
 
