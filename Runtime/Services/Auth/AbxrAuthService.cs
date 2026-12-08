@@ -80,6 +80,13 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _stopping;
         private bool _attemptActive;
         internal bool IsAuthenticationAttemptActive => _attemptActive;
+        /// <summary>Set while AuthSucceeded raises OnAuthCompleted(true), when it syncs user data right after.</summary>
+        private bool _userDataSyncStarting;
+        /// <summary>
+        /// A sign-in is out, or about to start, that may name the session's user: an attempt, SetUserData's sync, the sync of
+        /// user data set before the session signed in, or a token refresh. User-scope storage waits for its answer.
+        /// </summary>
+        internal bool UserMayStillBeNamed => _attemptActive || _userDataSyncStarting;
         /// <summary>Bumped when the session is cleared (EndSession, StartNewSession). An auth coroutine remembers the value it started
         /// under and, once it changes, stops without applying its result or reporting, since that session no longer exists.</summary>
         private int _sessionGeneration;
@@ -234,6 +241,8 @@ namespace AbxrLib.Runtime.Services.Auth
         private Dictionary<string, string> _offlineUserData;
         /// <summary>The session's device authentication hasn't finished: its first request is out, or it's retrying offline.</summary>
         private bool _deviceAuthPending;
+        /// <summary>StartNewSession scheduled this session's sign-in for a later frame, while pairing resolves.</summary>
+        private bool _signInScheduled;
 
         /// <summary>
         /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until the session signs in online,
@@ -270,6 +279,7 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="clearStateFirst">If true (default), clears auth state before running. If false, caller has already cleared and set session (e.g. StartNewSession).</param>
         public void Authenticate(bool clearStateFirst = true)
         {
+            _signInScheduled = false;
             if (_stopping || _attemptActive) return;
             if (_credentialsRejectedByApi)
             {
@@ -1507,19 +1517,27 @@ namespace AbxrLib.Runtime.Services.Auth
             SaveSignIn();
             var offlineUserData = _offlineUserData;
             _offlineUserData = null;
-            if (_offlineSignInReported)
+            bool syncUserData = ssoUserDataChanged || offlineUserData != null;
+            // User-scope storage the app writes in its OnAuthCompleted(true) handler waits for the sync below, which may name
+            // the user.
+            _userDataSyncStarting = syncUserData;
+            try
             {
-                // The app heard OnAuthCompleted(true) when the person signed in offline.
-                _offlineSignInReported = false;
-                _offlineSignInSkipped = false;
-                OnSucceededAfterOfflineSignIn?.Invoke();
+                if (_offlineSignInReported)
+                {
+                    // The app heard OnAuthCompleted(true) when the person signed in offline.
+                    _offlineSignInReported = false;
+                    _offlineSignInSkipped = false;
+                    OnSucceededAfterOfflineSignIn?.Invoke();
+                }
+                else
+                    OnSucceeded?.Invoke();
             }
-            else
-                OnSucceeded?.Invoke();
+            finally { _userDataSyncStarting = false; }
             Logcat.Info("Authenticated successfully");
             // Push merged MDM SSO claims, and user data set while offline, to the API via the same transport as SetUserData
             // (custom re-auth); completion is OnUserDataSyncCompleted only.
-            if (ssoUserDataChanged || offlineUserData != null)
+            if (syncUserData)
                 SetUserData(null, offlineUserData);
         }
 
@@ -1609,6 +1627,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _offlineSignInSkipped = false;
             _offlineUserData = null;
             _deviceAuthPending = false;
+            _signInScheduled = false;
             _deviceAuthDeferredByHandoff = false;
             _handoffSessionJson = null;
             _handoffSessionId = null;
@@ -1644,6 +1663,12 @@ namespace AbxrLib.Runtime.Services.Auth
             ClearAuthenticationState();
             _payload.sessionId = Guid.NewGuid().ToString();
         }
+
+        /// <summary>
+        /// StartNewSession waits a frame or more before Authenticate while pairing resolves. SetUserData in between keeps
+        /// what it's given, as it does once device auth is out, instead of refusing it for a session not signed in yet.
+        /// </summary>
+        internal void MarkSignInScheduled() => _signInScheduled = true;
         
         /// <summary>
         /// Takes the authentication handoff from external launcher apps and returns its session JSON, or null when there is none.
@@ -1904,10 +1929,10 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="additionalUserData">Optional key-value pairs to merge with existing UserData (overwrites existing keys). May be empty to clear all userData.</param>
         public void SetUserData(string id = null, Dictionary<string, string> additionalUserData = null)
         {
-            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending))
+            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending || _signInScheduled))
             {
-                // Signed in offline, or device auth is still out or retrying offline (an app with no login records anyway):
-                // keep it with the session (a replay sends it) and sync it once the session signs in.
+                // Signed in offline, or device auth is still out, retrying offline (an app with no login records anyway) or
+                // scheduled by StartNewSession: keep it with the session (a replay sends it) and sync it once it signs in.
                 _offlineUserData ??= new Dictionary<string, string>();
                 if (!string.IsNullOrEmpty(id)) _offlineUserData["id"] = id;
                 if (additionalUserData != null)
