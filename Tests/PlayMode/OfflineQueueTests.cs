@@ -7,6 +7,7 @@
 // SessionReplayerTests); revoke, suspend and clear in PairingIdentityTests.
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -57,12 +58,21 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
 
     private void PointAtServer()
     {
-        ModifyConfig("restUrl", _server.Url);
-        ModifyConfig("sendRetriesOnFailure", 0);
-        ModifyConfig("sendRetryIntervalSeconds", 1);
+        PointConfigAtServer();
         // Keeps automatic telemetry out of the queue, so each test sees only its own records.
         AbxrSubsystem.Instance.AuthServiceForTesting.OnConfigReceived(new ConfigPayload { enableAutomaticTelemetry = false });
         Abxr.OnAuthCompleted += Report;
+    }
+
+    /// <summary>
+    /// The runtime config's part of <see cref="PointAtServer"/>. StartNewSession resets the runtime config to the asset's, so a
+    /// test that starts a new session calls this again (the new session's first device auth has already gone to the asset's URL).
+    /// </summary>
+    private void PointConfigAtServer()
+    {
+        ModifyConfig("restUrl", _server.Url);
+        ModifyConfig("sendRetriesOnFailure", 0);
+        ModifyConfig("sendRetryIntervalSeconds", 1);
     }
 
     private void Report(bool success, string reason) => _reports.Add((success, reason));
@@ -330,6 +340,78 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         var userData = Queue.SealedSessions().Single().SignIn.userData;
         Assert.AreEqual("learner-7", userData["id"], "Device auth's answer replaced the session's user data, but not what the app set offline.");
         Assert.AreEqual("B", userData["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator NextLearner_AfterStartNewSessionOffline_IsAskedAgain_AndEachSessionUploadsUnderItsOwnSignIn([Values("email", "text")] string type)
+    {
+        string[] answers = type == "email" ? new[] { "ada@example.com", "ben@example.com" } : new[] { "learner-ada", "learner-ben" };
+        // Each online sign-in gets its own token, so an upload's token says which session it went under.
+        var signIns = new ConcurrentQueue<(string sessionId, string body, string token)>();
+        _server.Respond = (path, body) =>
+        {
+            if (path != AuthPath || _offline) return Answer(path, body);
+            string token = LocalRestServer.JwtWithExp(DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
+            signIns.Enqueue((Regex.Match(body, "\"sessionId\":\"([^\"]+)\"").Groups[1].Value, body, token));
+            return new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(token));
+        };
+        CachePolicy(type);
+        _configBody = "{\"authMechanism\":{\"type\":\"" + type + "\",\"prompt\":\"Sign in\",\"domain\":\"\"}}";
+        var prompts = new List<string>();
+        Abxr.OnInputRequested = (requested, prompt, domain, error) =>
+        {
+            prompts.Add(requested);
+            if (prompts.Count <= answers.Length) Abxr.OnInputSubmitted(answers[prompts.Count - 1]);
+        };
+        _offline = true;
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+        Assert.AreEqual((true, (string)null), _reports.Single(), "The first learner signs in offline.");
+        string first = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Abxr.Event("first_learner_step", null, sendTelemetry: false);
+
+        Abxr.StartNewSession();
+        PointConfigAtServer();
+        yield return WaitFor(() => _reports.Count > 1, 10f);
+
+        CollectionAssert.AreEqual(new[] { type, type }, prompts, "The next learner is asked to sign in too.");
+        Assert.AreEqual((true, (string)null), _reports.Last(), "The next learner signs in offline.");
+        string second = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Assert.AreNotEqual(first, second);
+        Abxr.Event("second_learner_step", null, sendTelemetry: false);
+        Abxr.EndSession();
+
+        var sealedSessions = Queue.SealedSessions();
+        CollectionAssert.AreEqual(new[] { first, second }, sealedSessions.Select(s => s.SessionId).ToList(), "Both sessions are kept.");
+        CollectionAssert.AreEqual(answers, sealedSessions.Select(s => s.SignIn.loginValue).ToList(), "Each saved its own learner's answer.");
+        var recordsOf = sealedSessions.ToDictionary(s => s.SessionId, s => Queue.Peek(s, RecordStream.Data, 1000).Records);
+        CollectionAssert.Contains(recordsOf[first].Select(r => (r.Payload as EventPayload)?.name).ToList(), "first_learner_step");
+        CollectionAssert.Contains(recordsOf[second].Select(r => (r.Payload as EventPayload)?.name).ToList(), "second_learner_step");
+
+        _offline = false;
+        SimulateAuth(); // the next session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 20f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Both sessions replayed and deleted.");
+        var issued = signIns.ToList();
+        var sessions = new[] { first, second };
+        for (int i = 0; i < sessions.Length; i++)
+        {
+            var own = issued.Where(s => s.sessionId == sessions[i]).ToList();
+            Assert.IsNotEmpty(own, $"Learner {i + 1}'s session signs in again.");
+            Assert.IsTrue(own.All(s => s.body.Contains(answers[i]) && s.body.Contains("\"type\":\"" + type + "\"")),
+                $"Learner {i + 1}'s session signs in with that learner's answer.");
+            Assert.IsFalse(own.Any(s => s.body.Contains(answers[1 - i])), $"Learner {i + 1}'s session never signs in as the other learner.");
+        }
+        var uploads = _server.SignedBodies(DataPath)
+            .SelectMany(r => Regex.Matches(r.body, "\"recordId\":\"([^\"]+)\"").Cast<Match>()
+                .Select(m => (recordId: m.Groups[1].Value, sessionId: issued.FirstOrDefault(s => s.token == r.token).sessionId)))
+            .ToList();
+        foreach (var session in sessions)
+            foreach (var record in recordsOf[session])
+                CollectionAssert.AreEqual(new[] { session }, uploads.Where(u => u.recordId == record.RecordId).Select(u => u.sessionId).Distinct().ToList(),
+                    $"{(record.Payload as EventPayload)?.name ?? record.Kind.ToString()} from session {session} uploads only under that session's sign-in.");
     }
 
     [UnityTest]

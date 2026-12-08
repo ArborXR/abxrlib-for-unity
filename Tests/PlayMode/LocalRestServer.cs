@@ -32,7 +32,7 @@ public sealed class LocalRestServer : IDisposable
     }
 
     private readonly HttpListener _listener = new HttpListener();
-    private readonly ConcurrentQueue<(string path, string body)> _requests = new ConcurrentQueue<(string, string)>();
+    private readonly ConcurrentQueue<(string path, string body, string token)> _requests = new ConcurrentQueue<(string, string, string)>();
     private readonly ManualResetEventSlim _released = new ManualResetEventSlim(true);
     public string Url { get; }
     public volatile int StatusCode = 200;
@@ -59,6 +59,9 @@ public sealed class LocalRestServer : IDisposable
     }
 
     public List<string> Bodies(string path) => _requests.Where(r => r.path == path).Select(r => r.body).ToList();
+
+    /// <summary>Each request to path with the bearer token it was signed with (null when it had none).</summary>
+    public List<(string body, string token)> SignedBodies(string path) => _requests.Where(r => r.path == path).Select(r => (r.body, r.token)).ToList();
 
     public List<string> Paths() => _requests.Select(r => r.path).ToList();
 
@@ -87,7 +90,9 @@ public sealed class LocalRestServer : IDisposable
         using (var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8))
             body = reader.ReadToEnd();
         string path = context.Request.Url.AbsolutePath;
-        _requests.Enqueue((path, body));
+        string authorization = context.Request.Headers["Authorization"];
+        string token = authorization != null && authorization.StartsWith("Bearer ", StringComparison.Ordinal) ? authorization.Substring("Bearer ".Length) : null;
+        _requests.Enqueue((path, body, token));
         _released.Wait(TimeSpan.FromSeconds(10));
         var answer = Respond?.Invoke(path, body) ?? new Answer(StatusCode);
         try
