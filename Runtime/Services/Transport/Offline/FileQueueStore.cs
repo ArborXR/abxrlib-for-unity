@@ -1,6 +1,7 @@
 #if !(UNITY_WEBGL && !UNITY_EDITOR)
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using AbxrLib.Runtime.Core;
@@ -12,7 +13,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     /// The durable queue's store on every platform with a disk (offline RFC D13): per session a summary file plus three
     /// append-only JSON-lines files under one folder. Positions are byte offsets, so a line's position is the offset just
     /// past it. A last line with no newline (torn by a kill) isn't read. Replacing a summary keeps the one before as a
-    /// backup (s-key.json.bak), since a power cut can leave a summary write that wasn't forced to the device empty.
+    /// backup (s-key.json.bak), since a power cut can leave a summary write that wasn't forced to the device empty. A
+    /// stream's generation 0 is s-key.records.jsonl, and generation n is s-key.records.n.jsonl.
     /// </summary>
     internal sealed class FileQueueStore : IQueueStore
     {
@@ -86,9 +88,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
         }
 
-        public int CountAfter(string key, QueueFile file, long after) => CountLines(FilePath(key, file), after);
+        public int CountAfter(string key, QueueFile file, int generation, long after) => CountLines(StreamPath(key, file, generation), after);
 
-        public void Append(string key, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
+        public void Append(string key, int[] generations, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
         {
             Directory.CreateDirectory(_root);
             foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
@@ -98,7 +100,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 var text = new StringBuilder();
                 foreach (var line in fileLines) text.Append(line).Append('\n');
                 byte[] bytes = Encoding.UTF8.GetBytes(text.ToString());
-                using (var fs = new FileStream(FilePath(key, f), FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                using (var fs = new FileStream(StreamPath(key, f, generations[(int)f]), FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
                 {
                     long before = fs.Length;
                     // Flushed here: FileStream buffers small writes, so a full disk would otherwise throw from Dispose,
@@ -116,7 +118,49 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
         }
 
-        public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) => ReadLines(FilePath(key, file), after, max, MaxReadBytes);
+        public List<(string line, long position)> Read(string key, QueueFile file, int generation, long after, int max) =>
+            ReadLines(StreamPath(key, file, generation), after, max, MaxReadBytes);
+
+        public List<int> Generations(string key, QueueFile file)
+        {
+            var result = new List<int>();
+            if (!Directory.Exists(_root)) return result;
+            string stem = SummaryPrefix + key + "." + NameOf(file);
+            foreach (var path in Directory.GetFiles(_root, stem + "*" + StreamExtension))
+            {
+                string rest = Path.GetFileName(path).Substring(stem.Length);
+                if (rest == StreamExtension) result.Add(0);
+                else if (rest.Length > StreamExtension.Length + 1 && rest[0] == '.'
+                         && int.TryParse(rest.Substring(1, rest.Length - 1 - StreamExtension.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int g)
+                         && g > 0)
+                    result.Add(g);
+            }
+            result.Sort();
+            return result;
+        }
+
+        public long CopyTail(string key, QueueFile file, int fromGeneration, long after, int toGeneration)
+        {
+            string to = StreamPath(key, file, toGeneration);
+            try
+            {
+                using (var source = new FileStream(StreamPath(key, file, fromGeneration), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var target = new FileStream(to, FileMode.Create, FileAccess.Write, FileShare.Read))
+                {
+                    source.Position = Math.Min(after, source.Length);
+                    source.CopyTo(target);
+                    // On the device before a summary names it, so a power cut can't leave the summary pointing at a file
+                    // that never got its records.
+                    target.Flush(true);
+                    return target.Length;
+                }
+            }
+            catch
+            {
+                TryDelete(to);
+                throw;
+            }
+        }
 
         public long WriteSummary(string key, string json, bool durable)
         {
@@ -162,35 +206,19 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
         }
 
-        public long Truncate(string key, QueueFile file)
-        {
-            string path = FilePath(key, file);
-            long length = FileLength(path);
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) fs.SetLength(0);
-            return length;
-        }
-
-        public long DeleteStream(string key, QueueFile file)
-        {
-            string path = FilePath(key, file);
-            long length = FileLength(path);
-            TryDelete(path);
-            return length;
-        }
+        public long DeleteStream(string key, QueueFile file, int generation) => DeleteFile(StreamPath(key, file, generation));
 
         public long DeleteSession(string key)
         {
             long freed = 0;
-            foreach (QueueFile f in Enum.GetValues(typeof(QueueFile))) freed += DeleteStream(key, f);
-            foreach (var path in new[] { SummaryPath(key), BackupPath(key) })
-            {
-                freed += FileLength(path);
-                TryDelete(path);
-            }
+            if (Directory.Exists(_root))
+                foreach (var path in Directory.GetFiles(_root, SummaryPrefix + key + ".*" + StreamExtension)) freed += DeleteFile(path);
+            freed += DeleteFile(SummaryPath(key));
+            freed += DeleteFile(BackupPath(key));
             return freed;
         }
 
-        public long StreamSize(string key, QueueFile file) => FileLength(FilePath(key, file));
+        public long StreamSize(string key, QueueFile file, int generation) => FileLength(StreamPath(key, file, generation));
 
         public long SummarySize(string key) => FileLength(SummaryPath(key)) + FileLength(BackupPath(key));
 
@@ -207,8 +235,20 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             return name.Substring(SummaryPrefix.Length, name.IndexOf('.') - SummaryPrefix.Length);
         }
 
-        private string FilePath(string key, QueueFile f) =>
-            Path.Combine(_root, SummaryPrefix + key + "." + f.ToString().ToLowerInvariant() + ".jsonl");
+        private const string StreamExtension = ".jsonl";
+
+        private static string NameOf(QueueFile f) => f.ToString().ToLowerInvariant();
+
+        internal string StreamPath(string key, QueueFile f, int generation) =>
+            Path.Combine(_root, SummaryPrefix + key + "." + NameOf(f) + (generation == 0 ? "" : "." + generation.ToString(CultureInfo.InvariantCulture)) + StreamExtension);
+
+        /// <summary>Deletes a file and returns the bytes it held, or 0 when it's still there.</summary>
+        private static long DeleteFile(string path)
+        {
+            long length = FileLength(path);
+            TryDelete(path);
+            return File.Exists(path) ? 0 : length;
+        }
 
         private static long FileLength(string path)
         {

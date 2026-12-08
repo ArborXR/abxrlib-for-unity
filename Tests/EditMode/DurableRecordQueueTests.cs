@@ -457,7 +457,7 @@ public class DurableRecordQueueTests
         foreach (var n in new[] { "a", "b" }) q.Add("s", Event(n));
         q.SealLive();
         string summary = SummaryFile();
-        // A backup from before the stream was emptied: its offset belongs to contents that are gone.
+        // A backup counting records a power cut lost (appends aren't forced to the device either): its offset is past the end.
         string stale = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(summary), "(\"records\":\\{\"acked\":)\\d+", "${1}1000000");
         StringAssert.Contains("1000000", stale);
         File.WriteAllText(summary + ".bak", stale);
@@ -715,13 +715,31 @@ public class DurableRecordQueueTests
         return q;
     }
 
+    /// <summary>
+    /// Steady logging: ten 30 KB events, a chunk of the first nine out, and two more records written while it's out. Once
+    /// the backend answers for the chunk, nine events are answered for and what's left is smaller, so the stream compacts.
+    /// </summary>
+    private DurableRecordQueue LiveSessionUnderSteadyLogging(FaultyQueueStore store, out RecordChunk chunk)
+    {
+        var q = NewQueue(store);
+        q.SaveSignIn(SignIn("s"));
+        for (int i = 0; i < 10; i++) q.Add("s", BigEvent("e" + i));
+        chunk = q.PeekLive(RecordStream.Data, 9);
+        q.Add("s", Event("late-1"));
+        q.Add("s", Event("late-2"));
+        q.Flush();
+        return q;
+    }
+
+    private string[] RecordFiles() => Directory.GetFiles(_root, "*.records*.jsonl");
+
     [Test]
     public void Compaction_EmptiesALargeAnsweredStream_AndLaterRecordsStillSend()
     {
         var q = LiveSessionReadyToCompact(new FaultyQueueStore(_root));
 
         q.Ack(q.PeekLive(RecordStream.Data, 5));
-        Assert.AreEqual(0, new FileInfo(Directory.GetFiles(_root, "*.records.jsonl").Single()).Length);
+        Assert.AreEqual(0, new FileInfo(RecordFiles().Single()).Length);
         q.Add("s", Event("after"));
         q.Flush();
 
@@ -748,25 +766,62 @@ public class DurableRecordQueueTests
     }
 
     [Test]
-    public void Compaction_KilledBetweenTheSummaryAndTheTruncate_ResendsTheStream()
+    public void Compaction_UnderSteadyLogging_KeepsTheUnsentRecords_InASmallFile()
     {
-        var store = new FaultyQueueStore(_root);
-        var q = LiveSessionReadyToCompact(store);
-        store.KillAtTruncate = true;
+        var q = LiveSessionUnderSteadyLogging(new FaultyQueueStore(_root), out var chunk);
 
-        q.Ack(q.PeekLive(RecordStream.Data, 5)); // the reset summary is written, then the app dies
+        q.Ack(chunk);
+
+        Assert.Less(new FileInfo(RecordFiles().Single()).Length, DurableRecordQueue.CompactAtBytes);
+        Assert.AreEqual(Directory.GetFiles(_root).Sum(f => new FileInfo(f).Length), q.DiskBytesForTesting, "The disk budget counts the new file, not the old one.");
+        CollectionAssert.AreEqual(new[] { "e9", "late-1", "late-2" }, q.PendingLiveForTesting().Select(NameOf));
+        q.Add("s", Event("after"));
+        q.Flush();
 
         var reloaded = NewQueue();
-        CollectionAssert.AreEqual(Enumerable.Range(0, 10).Select(i => "e" + i), DrainData(reloaded, reloaded.SealedSessions().Single(), 10),
-            "The summary says nothing was answered for, so the whole file goes again; the backend drops the duplicates.");
+        CollectionAssert.AreEqual(new[] { "e9", "late-1", "late-2", "after" }, DrainData(reloaded, reloaded.SealedSessions().Single(), 10));
     }
 
     [Test]
-    public void Compaction_WhoseTruncateFails_KeepsTheStreamAnsweredFor()
+    public void Compaction_AChunkReadFromTheOldFile_CantAcknowledgeTheNewOne()
+    {
+        var q = LiveSessionUnderSteadyLogging(new FaultyQueueStore(_root), out var nine);
+        var ten = q.PeekLive(RecordStream.Data, 10); // e0-e9, out at the same time
+
+        q.Ack(nine); // compacts: e9, late-1 and late-2 move to the start of a new file
+        q.Ack(ten);  // its positions are the old file's, past the end of the new one
+
+        CollectionAssert.AreEqual(new[] { "e9", "late-1", "late-2" }, q.PendingLiveForTesting().Select(NameOf),
+            "e9 goes again, and late-1 and late-2 aren't taken for sent.");
+    }
+
+    [TestCase("copy")]
+    [TestCase("afterCopy")]
+    [TestCase("deleteOld")]
+    public void Compaction_KilledAtAnyPoint_LosesNothing(string killedAt)
+    {
+        var store = new FaultyQueueStore(_root);
+        var q = LiveSessionUnderSteadyLogging(store, out var chunk);
+        store.KillAtCopy = killedAt == "copy";
+        store.KillAfterCopy = killedAt == "afterCopy";
+        store.KillAtDeleteStream = killedAt == "deleteOld";
+
+        q.Ack(chunk);
+
+        var reloaded = NewQueue();
+        var expected = killedAt == "deleteOld"
+            ? new[] { "e9", "late-1", "late-2" } // the summary names the new file
+            : Enumerable.Range(0, 10).Select(i => "e" + i).Concat(new[] { "late-1", "late-2" }).ToArray(); // the old one, nothing answered for
+        Assert.AreEqual(1, RecordFiles().Length, "Load deletes the file the summary doesn't name.");
+        CollectionAssert.AreEqual(expected, DrainData(reloaded, reloaded.SealedSessions().Single(), 20));
+    }
+
+    [Test]
+    public void Compaction_WhoseCopyFails_KeepsTheStreamAnsweredFor()
     {
         var store = new FaultyQueueStore(_root);
         var q = LiveSessionReadyToCompact(store);
-        store.FailTruncates = true;
+        store.FailCopies = true;
 
         q.Ack(q.PeekLive(RecordStream.Data, 5));
         q.Add("s", Event("after-1"));
@@ -774,8 +829,30 @@ public class DurableRecordQueueTests
         q.SealLive();
 
         Assert.AreEqual(2, q.PendingRecords, "e0-e9 are still answered for.");
+        Assert.AreEqual(1, RecordFiles().Length);
         CollectionAssert.AreEqual(new[] { "after-1", "after-2" }, DrainData(q, q.SealedSessions().Single(), 10));
         Assert.AreEqual(0, NewQueue().PendingSessions);
+    }
+
+    [Test]
+    public void Load_ABackupFromBeforeACompaction_SendsTheNewFileWhole()
+    {
+        var store = new FaultyQueueStore(_root);
+        var q = NewQueue(store);
+        q.SaveSignIn(SignIn("s"));
+        for (int i = 0; i < 10; i++) q.Add("s", BigEvent("e" + i));
+        q.Ack(q.PeekLive(RecordStream.Data, 2)); // a summary with an offset into the first file
+        var chunk = q.PeekLive(RecordStream.Data, 7);
+        q.Add("s", Event("late-1"));
+        q.Add("s", Event("late-2"));
+        q.Flush();
+        q.Ack(chunk); // compacts; the backup still names the first file, 60 KB in
+
+        File.WriteAllText(SummaryFile(), ""); // a power cut empties the summary
+
+        var reloaded = NewQueue();
+        CollectionAssert.AreEqual(new[] { "e9", "late-1", "late-2" }, DrainData(reloaded, reloaded.SealedSessions().Single(), 10),
+            "The first file is gone, so the backup's offset means nothing in the new one.");
     }
 
     // ── Retention and budget ─────────────────────────────────
@@ -907,8 +984,8 @@ public class DurableRecordQueueTests
 }
 
 /// <summary>
-/// The file store with failures a test switches on: summaries or record files that can't be read, appends or summary
-/// writes that fail, truncates that fail, or a kill at the truncate, after which that call and every later write fail,
+/// The file store with failures a test switches on: summaries or record files that can't be read, appends, summary
+/// writes or compaction copies that fail, or a kill partway through a compaction, after which every later write fails,
 /// since nothing more reaches the disk.
 /// </summary>
 internal sealed class FaultyQueueStore : IQueueStore
@@ -922,8 +999,13 @@ internal sealed class FaultyQueueStore : IQueueStore
     /// <summary>The session key whose record files can't be counted.</summary>
     public string FailCountFor;
     public bool FailSummaryWrites;
-    public bool FailTruncates;
-    public bool KillAtTruncate;
+    public bool FailCopies;
+    /// <summary>Killed halfway through writing a compaction's new file.</summary>
+    public bool KillAtCopy;
+    /// <summary>Killed once a compaction's new file is written, before a summary names it.</summary>
+    public bool KillAfterCopy;
+    /// <summary>Killed at the next stream delete (once a summary names a compaction's new file, the old one's).</summary>
+    public bool KillAtDeleteStream;
 
     public FaultyQueueStore(string root) => _files = new FileQueueStore(root);
 
@@ -943,18 +1025,36 @@ internal sealed class FaultyQueueStore : IQueueStore
         _files.DeleteOrphans();
     }
 
-    public int CountAfter(string key, QueueFile file, long after) =>
-        key == FailCountFor ? throw new IOException("Sharing violation (simulated).") : _files.CountAfter(key, file, after);
+    public int CountAfter(string key, QueueFile file, int generation, long after) =>
+        key == FailCountFor ? throw new IOException("Sharing violation (simulated).") : _files.CountAfter(key, file, generation, after);
 
-    public void Append(string key, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
+    public void Append(string key, int[] generations, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed)
     {
         ThrowIfKilled();
         if (FailAppends) throw new IOException("No space left on device (simulated).");
-        _files.Append(key, lines, committed);
+        _files.Append(key, generations, lines, committed);
     }
 
-    public List<(string line, long position)> Read(string key, QueueFile file, long after, int max) =>
-        FailReads ? throw new IOException("Sharing violation (simulated).") : _files.Read(key, file, after, max);
+    public List<(string line, long position)> Read(string key, QueueFile file, int generation, long after, int max) =>
+        FailReads ? throw new IOException("Sharing violation (simulated).") : _files.Read(key, file, generation, after, max);
+
+    public List<int> Generations(string key, QueueFile file) => _files.Generations(key, file);
+
+    public long CopyTail(string key, QueueFile file, int fromGeneration, long after, int toGeneration)
+    {
+        ThrowIfKilled();
+        if (FailCopies) throw new IOException("Copy failed (simulated).");
+        if (KillAtCopy)
+        {
+            _killed = true;
+            byte[] tail = File.ReadAllBytes(_files.StreamPath(key, file, fromGeneration)).Skip((int)after).ToArray();
+            File.WriteAllBytes(_files.StreamPath(key, file, toGeneration), tail.Take(tail.Length / 2).ToArray());
+            ThrowIfKilled();
+        }
+        long copied = _files.CopyTail(key, file, fromGeneration, after, toGeneration);
+        _killed |= KillAfterCopy;
+        return copied;
+    }
 
     public long WriteSummary(string key, string json, bool durable)
     {
@@ -963,18 +1063,11 @@ internal sealed class FaultyQueueStore : IQueueStore
         return _files.WriteSummary(key, json, durable);
     }
 
-    public long Truncate(string key, QueueFile file)
+    public long DeleteStream(string key, QueueFile file, int generation)
     {
-        _killed |= KillAtTruncate;
+        _killed |= KillAtDeleteStream;
         ThrowIfKilled();
-        if (FailTruncates) throw new IOException("Truncate failed (simulated).");
-        return _files.Truncate(key, file);
-    }
-
-    public long DeleteStream(string key, QueueFile file)
-    {
-        ThrowIfKilled();
-        return _files.DeleteStream(key, file);
+        return _files.DeleteStream(key, file, generation);
     }
 
     public long DeleteSession(string key)
@@ -983,7 +1076,7 @@ internal sealed class FaultyQueueStore : IQueueStore
         return _files.DeleteSession(key);
     }
 
-    public long StreamSize(string key, QueueFile file) => _files.StreamSize(key, file);
+    public long StreamSize(string key, QueueFile file, int generation) => _files.StreamSize(key, file, generation);
 
     public long SummarySize(string key) => _files.SummarySize(key);
 }
