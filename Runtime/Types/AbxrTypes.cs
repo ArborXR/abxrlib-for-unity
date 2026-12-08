@@ -274,6 +274,12 @@ namespace AbxrLib.Runtime.Types
         [JsonProperty("orgId")]
         public string OrgId;
 
+        /// <summary>
+        /// The session has a user, so it can use user-scope storage. A handed-over session with no user carries an empty
+        /// UserId (GetHandoffJson), which lib-backend never sends, so empty counts as none.
+        /// </summary>
+        internal static bool HasUser(AuthResponse r) => !string.IsNullOrEmpty(r?.UserId?.ToString());
+
         /// <summary>Single rule for both REST and service transports: response is a valid auth success (full success or second-stage required). Full success = Token or Modules present. Second-stage required = AppId present but no token/modules (proceed to config and PIN prompt). Error payloads (e.g. {"message":"..."}) have no AppId/Token/Modules.</summary>
         public static bool IsValidSuccess(AuthResponse r)
         {

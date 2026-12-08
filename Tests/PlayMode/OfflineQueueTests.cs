@@ -1,11 +1,13 @@
 // Copyright (c) 2026 ArborXR. All rights reserved.
 // PlayMode tests for offline capture (SDK-72, offline RFC) through the real REST transport and a local HTTP listener:
 // sessions kept across a relaunch and replayed, chunked sends when the connection returns, sealing on EndSession and
-// StartNewSession, the offline sign-in from a cached policy, the cached telemetry setting, and upload status.
+// StartNewSession, the offline sign-in from a cached policy, the cached telemetry setting, upload status, and storage
+// written before the session signed in.
 // The queue's file format and the replayer's decisions are covered in EditMode (DurableRecordQueueTests,
 // SessionReplayerTests); revoke, suspend and clear in PairingIdentityTests.
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -26,6 +28,7 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     private const string AuthPath = "/v1/auth/token";
     private const string ConfigPath = "/v1/storage/config";
     private const string DataPath = "/v1/collect/data";
+    private const string StoragePath = "/v1/storage";
 
     private LocalRestServer _server;
     /// <summary>While true the backend answers data and sign-in with 503, as an outage would.</summary>
@@ -58,12 +61,21 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
 
     private void PointAtServer()
     {
-        ModifyConfig("restUrl", _server.Url);
-        ModifyConfig("sendRetriesOnFailure", 0);
-        ModifyConfig("sendRetryIntervalSeconds", 1);
+        PointConfigAtServer();
         // Keeps automatic telemetry out of the queue, so each test sees only its own records.
         AbxrSubsystem.Instance.AuthServiceForTesting.OnConfigReceived(new ConfigPayload { enableAutomaticTelemetry = false });
         Abxr.OnAuthCompleted += Report;
+    }
+
+    /// <summary>
+    /// The runtime config's part of <see cref="PointAtServer"/>. StartNewSession resets the runtime config to the asset's, so a
+    /// test that starts a new session calls this again (the new session's first device auth has already gone to the asset's URL).
+    /// </summary>
+    private void PointConfigAtServer()
+    {
+        ModifyConfig("restUrl", _server.Url);
+        ModifyConfig("sendRetriesOnFailure", 0);
+        ModifyConfig("sendRetryIntervalSeconds", 1);
     }
 
     private void Report(bool success, string reason) => _reports.Add((success, reason));
@@ -119,6 +131,28 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + endedSession + "\"")),
             "The ended session signs in again as itself.");
         Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("recorded offline")));
+    }
+
+    [UnityTest]
+    public IEnumerator ReplayedSession_SendsItsBacklogInReplaySizedChunks()
+    {
+        _offline = true;
+        SimulateAuth();
+        int backlog = AbxrTransportRest.ReplayDataChunkSize + 10;
+        for (int i = 0; i < backlog; i++) Abxr.Event("backlog_" + i, null, sendTelemetry: false);
+        Abxr.EndSession();
+        Assert.AreEqual(1, Queue.SealedSessions().Count);
+        int triedOffline = _server.Bodies(DataPath).Count; // the EndSession flush's refused attempt
+
+        _offline = false;
+        SimulateAuth(); // the live session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 20f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Replayed and deleted.");
+        var replayed = _server.Bodies(DataPath).Skip(triedOffline).Where(b => b.Contains("\"backlog_")).ToList();
+        Assert.AreEqual(backlog, replayed.Sum(b => Regex.Matches(b, "\"backlog_").Count), "Every record went up.");
+        Assert.AreEqual(2, replayed.Count, "Replay sends far more than the live chunk size per request.");
+        Assert.AreEqual(AbxrTransportRest.ReplayDataChunkSize, replayed.Max(b => Regex.Matches(b, "\"recordId\"").Count));
     }
 
     [UnityTest]
@@ -292,6 +326,125 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator CachedEmailPolicy_EndedOffline_ReplaysTheAnswerThenTheUserDataTheAppSet()
+    {
+        yield return SignInOffline("sam@example.com");
+        string endedSession = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Abxr.SetUserData("learner-7", new Dictionary<string, string> { ["cohort"] = "B" });
+        Abxr.Event("recorded offline", null, sendTelemetry: false);
+
+        Abxr.EndSession();
+        Assert.AreEqual(endedSession, Queue.SealedSessions().Single().SessionId);
+        _offline = false;
+        SimulateAuth(); // the live session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        var replayed = _server.Bodies(AuthPath).Where(b => b.Contains("\"sessionId\":\"" + endedSession + "\"")).ToList();
+        var answer = replayed.FindIndex(b => b.Contains("\"type\":\"email\"") && b.Contains("sam@example.com"));
+        var userData = replayed.FindIndex(b => b.Contains("\"type\":\"custom\""));
+        Assert.GreaterOrEqual(answer, 0, "The ended session signs in with its answer.");
+        Assert.Greater(userData, answer, "lib-backend takes only the answer from an email sign-in, so the user data follows it.");
+        StringAssert.Contains("\"id\":\"learner-7\"", replayed[userData]);
+        StringAssert.Contains("\"cohort\":\"B\"", replayed[userData]);
+        StringAssert.Contains("\"email\":\"sam@example.com\"", replayed[userData]);
+        Assert.AreEqual(1, replayed.Count(b => b.Contains("\"type\":\"custom\"")), "The user data goes once.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("recorded offline")));
+    }
+
+    [UnityTest]
+    public IEnumerator UserDataSetOffline_IsKeptWithTheSession_WhenDeviceAuthGetsThroughButTheAnswerDoesnt()
+    {
+        yield return SignInOffline("sam@example.com");
+        Abxr.OnInputRequested = (type, prompt, domain, error) => { }; // nobody answers the prompt again
+        Abxr.SetUserData("learner-7", new Dictionary<string, string> { ["cohort"] = "B" });
+        _server.Respond = (path, body) => path == AuthPath && !_offline && body.Contains("\"type\":\"email\"")
+            ? new LocalRestServer.Answer(503)
+            : Answer(path, body);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Authentication failed")));
+        _offline = false;
+        yield return WaitFor(() => _reports.Count > 1, 15f);
+        Assert.AreEqual(false, _reports.Last().success, "Device auth got through; the answer didn't.");
+
+        Abxr.EndSession();
+
+        var userData = Queue.SealedSessions().Single().SignIn.userData;
+        Assert.AreEqual("learner-7", userData["id"], "Device auth's answer replaced the session's user data, but not what the app set offline.");
+        Assert.AreEqual("B", userData["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator NextLearner_AfterStartNewSessionOffline_IsAskedAgain_AndEachSessionUploadsUnderItsOwnSignIn([Values("email", "text")] string type)
+    {
+        string[] answers = type == "email" ? new[] { "ada@example.com", "ben@example.com" } : new[] { "learner-ada", "learner-ben" };
+        // Each online sign-in gets its own token, so an upload's token says which session it went under.
+        var signIns = new ConcurrentQueue<(string sessionId, string body, string token)>();
+        _server.Respond = (path, body) =>
+        {
+            if (path != AuthPath || _offline) return Answer(path, body);
+            string token = LocalRestServer.JwtWithExp(DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
+            signIns.Enqueue((Regex.Match(body, "\"sessionId\":\"([^\"]+)\"").Groups[1].Value, body, token));
+            return new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(token));
+        };
+        CachePolicy(type);
+        _configBody = "{\"authMechanism\":{\"type\":\"" + type + "\",\"prompt\":\"Sign in\",\"domain\":\"\"}}";
+        var prompts = new List<string>();
+        Abxr.OnInputRequested = (requested, prompt, domain, error) =>
+        {
+            prompts.Add(requested);
+            if (prompts.Count <= answers.Length) Abxr.OnInputSubmitted(answers[prompts.Count - 1]);
+        };
+        _offline = true;
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+        Assert.AreEqual((true, (string)null), _reports.Single(), "The first learner signs in offline.");
+        string first = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Abxr.Event("first_learner_step", null, sendTelemetry: false);
+
+        Abxr.StartNewSession();
+        PointConfigAtServer();
+        yield return WaitFor(() => _reports.Count > 1, 10f);
+
+        CollectionAssert.AreEqual(new[] { type, type }, prompts, "The next learner is asked to sign in too.");
+        Assert.AreEqual((true, (string)null), _reports.Last(), "The next learner signs in offline.");
+        string second = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Assert.AreNotEqual(first, second);
+        Abxr.Event("second_learner_step", null, sendTelemetry: false);
+        Abxr.EndSession();
+
+        var sealedSessions = Queue.SealedSessions();
+        CollectionAssert.AreEqual(new[] { first, second }, sealedSessions.Select(s => s.SessionId).ToList(), "Both sessions are kept.");
+        CollectionAssert.AreEqual(answers, sealedSessions.Select(s => s.SignIn.loginValue).ToList(), "Each saved its own learner's answer.");
+        var recordsOf = sealedSessions.ToDictionary(s => s.SessionId, s => Queue.Peek(s, RecordStream.Data, 1000).Records);
+        CollectionAssert.Contains(recordsOf[first].Select(r => (r.Payload as EventPayload)?.name).ToList(), "first_learner_step");
+        CollectionAssert.Contains(recordsOf[second].Select(r => (r.Payload as EventPayload)?.name).ToList(), "second_learner_step");
+
+        _offline = false;
+        SimulateAuth(); // the next session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 20f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Both sessions replayed and deleted.");
+        var issued = signIns.ToList();
+        var sessions = new[] { first, second };
+        for (int i = 0; i < sessions.Length; i++)
+        {
+            var own = issued.Where(s => s.sessionId == sessions[i]).ToList();
+            Assert.IsNotEmpty(own, $"Learner {i + 1}'s session signs in again.");
+            Assert.IsTrue(own.All(s => s.body.Contains(answers[i]) && s.body.Contains("\"type\":\"" + type + "\"")),
+                $"Learner {i + 1}'s session signs in with that learner's answer.");
+            Assert.IsFalse(own.Any(s => s.body.Contains(answers[1 - i])), $"Learner {i + 1}'s session never signs in as the other learner.");
+        }
+        var uploads = _server.SignedBodies(DataPath)
+            .SelectMany(r => Regex.Matches(r.body, "\"recordId\":\"([^\"]+)\"").Cast<Match>()
+                .Select(m => (recordId: m.Groups[1].Value, sessionId: issued.FirstOrDefault(s => s.token == r.token).sessionId)))
+            .ToList();
+        foreach (var session in sessions)
+            foreach (var record in recordsOf[session])
+                CollectionAssert.AreEqual(new[] { session }, uploads.Where(u => u.recordId == record.RecordId).Select(u => u.sessionId).Distinct().ToList(),
+                    $"{(record.Payload as EventPayload)?.name ?? record.Kind.ToString()} from session {session} uploads only under that session's sign-in.");
+    }
+
+    [UnityTest]
     public IEnumerator OfflinePromptStillOpen_WhenTheSessionSignsInOnline_ReportsOnceAndClosesIt()
     {
         CachePolicy("email");
@@ -347,6 +500,41 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
 
         Assert.AreEqual((false, "A connection is needed to sign in with a PIN."), _reports.Single());
         Assert.IsFalse(prompted, "A PIN is checked by the backend, so there's nothing to ask offline.");
+    }
+
+    [UnityTest]
+    public IEnumerator PinSessionEndedOffline_UploadsWhileTheNextLaunchWaitsForAPin()
+    {
+        CachePolicy("assessmentPin");
+        _configBody = "{\"authMechanism\":{\"type\":\"assessmentPin\",\"prompt\":\"Enter your PIN\",\"domain\":\"\"}}";
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted("123456");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, 10f);
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "The learner signs in with the PIN from the LMS.");
+        string ended = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        _offline = true;
+        Abxr.Event("scored_offline", null, sendTelemetry: false);
+        Abxr.EndSession();
+        Assert.AreEqual(1, Queue.SealedSessions().Count);
+
+        // The learner opens the app again online, but has no new PIN: the LMS shows the activity as incomplete.
+        Relaunch();
+        CachePolicy("assessmentPin");
+        _offline = false;
+        bool prompted = false;
+        Abxr.OnInputRequested = (type, prompt, domain, error) => prompted = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompted, 10f);
+        Assert.IsTrue(prompted, "The PIN pad is up.");
+        Abxr.Event("live_before_the_pin", null, sendTelemetry: false);
+
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "The ended session replayed without waiting for the PIN.");
+        Assert.IsFalse(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "The PIN pad is still open.");
+        Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ended + "\"")), "It signs in again as itself.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("scored_offline")));
+        Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("live_before_the_pin")), "The live session still waits for its sign-in.");
     }
 
     // ── The org ID offline (SDK-106) ─────────────────────────
@@ -483,5 +671,137 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
             Assert.GreaterOrEqual(statuses.Last().UploadedRecords, 1);
         }
         finally { Abxr.OnUploadStatusChanged -= onStatus; }
+    }
+
+    // ── Storage ──────────────────────────────────────────────
+
+    /// <summary>Signs in offline with the cached email policy: answers the prompt with answer ("**skip**" for guest access).</summary>
+    private IEnumerator SignInOffline(string answer)
+    {
+        CachePolicy("email");
+        _configBody = "{\"authMechanism\":{\"type\":\"email\",\"prompt\":\"Sign in\",\"domain\":\"\"}}";
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted(answer);
+        _offline = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+        Assert.AreEqual((true, (string)null), _reports.Single());
+        Assert.IsFalse(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "Signed in offline, without a token.");
+    }
+
+    private static void WriteProgressAndCalibration()
+    {
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+        Abxr.StorageSetEntry("calibration", new Dictionary<string, string> { ["height"] = "1.7" }, Abxr.StorageScope.Device, Abxr.StoragePolicy.AppendHistory);
+    }
+
+    /// <summary>lib-backend: user-scope storage from a session with no user refuses the whole request.</summary>
+    private LocalRestServer.Answer? RefuseUserStorage(string path, string body) =>
+        path == StoragePath && body.Contains("\"scope\":\"user\"")
+            ? new LocalRestServer.Answer(403, "{\"detail\":\"User not logged in. Cannot store data on behalf of user\"}")
+            : Answer(path, body);
+
+    [UnityTest]
+    public IEnumerator StorageWrittenBeforeTheSessionSignedIn_UploadsWhenItsReplayed()
+    {
+        _server.Respond = (path, body) => path == AuthPath && !_offline
+            ? new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(userId: body.Contains("sam@example.com") ? "user-sam" : null))
+            : Answer(path, body);
+        yield return SignInOffline("sam@example.com");
+        string offlineSession = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+
+        WriteProgressAndCalibration();
+
+        Assert.AreEqual(2, Queue.PendingLive(RecordStream.Storage), "Kept with the session, not dropped as NotAuthenticated.");
+        Abxr.EndSession();
+        Assert.AreEqual(1, Queue.SealedSessions().Count);
+
+        _offline = false;
+        SimulateAuth(); // the next session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Replayed and deleted.");
+        Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + offlineSession + "\"") && b.Contains("sam@example.com")),
+            "Signed in again with the offline answer, which names the user.");
+        string storage = string.Join("\n", _server.Bodies(StoragePath));
+        StringAssert.Contains("\"level\":\"3\"", storage);
+        StringAssert.Contains("\"scope\":\"user\"", storage);
+        StringAssert.Contains("\"height\":\"1.7\"", storage);
+        StringAssert.Contains("\"keepPolicy\":\"appendHistory\"", storage);
+    }
+
+    [UnityTest]
+    public IEnumerator UserStorage_FromASessionThatSkippedTheSignIn_IsDroppedOnReplay_AndTheRestUploads()
+    {
+        _server.Respond = RefuseUserStorage;
+        yield return SignInOffline("**skip**");
+        WriteProgressAndCalibration();
+        Abxr.EndSession();
+
+        _offline = false;
+        SimulateAuth();
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Done, instead of retried on every launch.");
+        string storage = string.Join("\n", _server.Bodies(StoragePath));
+        StringAssert.Contains("\"height\":\"1.7\"", storage);
+        StringAssert.DoesNotContain("\"scope\":\"user\"", storage);
+    }
+
+    [UnityTest]
+    public IEnumerator UserStorage_WrittenBeforeTheUserIsSynced_WaitsForTheSync()
+    {
+        // No sign-in policy: device auth signs in without a user, then SetUserData's sign-in names the one set offline.
+        CachePolicy("none");
+        _server.Respond = (path, body) =>
+        {
+            if (path == AuthPath && !_offline && body.Contains("\"custom\"") && body.Contains("sam"))
+            {
+                System.Threading.Thread.Sleep(3000); // the sync's answer is slow
+                return new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(userId: "user-sam"));
+            }
+            return Answer(path, body);
+        };
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Device authentication failed")));
+        _offline = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+
+        Abxr.SetUserId("sam");
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+        _offline = false;
+        yield return WaitFor(() => AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, 15f);
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend(); // while the sync is still out
+        yield return WaitFor(() => Queue.PendingLive(RecordStream.Storage) == 0, 10f);
+
+        Assert.AreEqual(0, Queue.PendingLive(RecordStream.Storage));
+        Assert.IsTrue(_server.Bodies(StoragePath).Any(b => b.Contains("\"level\":\"3\"") && b.Contains("\"scope\":\"user\"")),
+            "Sent once the sync named the user, not dropped as NoUser while it was out.");
+    }
+
+    [UnityTest]
+    public IEnumerator UserStorage_WrittenBeforeASignInWithoutAUser_IsDropped_InsteadOfHoldingUpTheSession()
+    {
+        var sent = new List<AbxrObserver.SendResult>();
+        AbxrObserver.ResetForTesting();
+        AbxrObserver.OnRecordsSent += sent.Add;
+        try
+        {
+            _server.Respond = RefuseUserStorage;
+            yield return SignInOffline("**skip**");
+            WriteProgressAndCalibration();
+
+            _offline = false;
+            yield return WaitFor(() => AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, 15f);
+            AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+            yield return WaitFor(() => Queue.PendingLive(RecordStream.Storage) == 0, 5f);
+
+            Assert.AreEqual(0, Queue.PendingLive(RecordStream.Storage), "Nothing is left holding up the session's storage.");
+            string storage = string.Join("\n", _server.Bodies(StoragePath));
+            StringAssert.Contains("\"height\":\"1.7\"", storage);
+            StringAssert.DoesNotContain("\"scope\":\"user\"", storage);
+            Assert.IsTrue(sent.Any(r => r.Status == AbxrObserver.SendStatus.Dropped && r.DropReason == AbxrObserver.DropReason.NoUser),
+                "The observer hears why it was dropped.");
+        }
+        finally { AbxrObserver.ResetForTesting(); }
     }
 }

@@ -24,22 +24,26 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     [Serializable]
     internal sealed class QueueFileState
     {
-        /// <summary>Position (a byte offset in the stream's file) up to which every record has been accepted or permanently refused.</summary>
+        /// <summary>Position (a byte offset in the stream's current file) up to which every record has been accepted or permanently refused.</summary>
         public long acked;
         /// <summary>Records written and records acknowledged, for upload status.</summary>
         public int count;
         public int ackedCount;
 
         [JsonIgnore] public int Pending => Math.Max(0, count - ackedCount);
-        /// <summary>Bumped when the stream is emptied (compaction, the disk budget), so a chunk read before can't acknowledge positions of the new contents.</summary>
-        [JsonIgnore] public int epoch;
+        /// <summary>
+        /// The stream's current file. Bumped when the stream moves to a new one (compaction, the disk budget), so a chunk
+        /// read before can't acknowledge positions of the new contents, and a summary from before the move doesn't fit it.
+        /// </summary>
+        public int generation;
 
+        /// <summary>Drops the stream's records and moves it to a new, empty file.</summary>
         internal void Reset()
         {
             acked = 0;
             count = 0;
             ackedCount = 0;
-            epoch++;
+            generation++;
         }
     }
 
@@ -112,7 +116,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// record well under a read's byte cap (<see cref="FileQueueStore.MaxReadBytes"/>), so a chunk holds more than one.
         /// </summary>
         internal const int MaxRecordChars = 512 * 1024;
-        /// <summary>A live stream the backend has answered for in full is emptied once it reaches this size, so a long online session doesn't grow on disk.</summary>
+        /// <summary>Once the backend has answered for this much of a live stream, its unsent records move to a new file, so a long online session doesn't grow on disk.</summary>
         internal const long CompactAtBytes = 256 * 1024;
 
         private readonly IQueueStore _store;
@@ -142,6 +146,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         internal IQueueStore Store => _store;
 
+        internal long DiskBytesForTesting => _diskBytes;
+
         internal DurableRecordQueue(string root, Func<DateTime> utcNow = null, Func<int> retentionDays = null, Func<long> budgetBytes = null,
             Func<int> maxBufferedWhileWriteFails = null)
             : this(new FileQueueStore(root), utcNow, retentionDays, budgetBytes, maxBufferedWhileWriteFails)
@@ -165,8 +171,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         /// <summary>
         /// Reads every summary. A session left unsealed (the app was killed) is sealed now, and its counts are taken from
-        /// the records actually stored. A summary of a newer format is left alone; an older one is migrated. Records with no
-        /// readable summary are deleted, since nothing could sign them in. Then retention and the disk budget are enforced.
+        /// the records actually stored. A summary of a newer format is left alone; an older one is migrated. A summary that
+        /// doesn't parse (a power cut left it empty) gives way to its backup, and records with neither are deleted, since
+        /// nothing could sign them in. Then retention and the disk budget are enforced.
         /// </summary>
         internal void Load()
         {
@@ -175,30 +182,38 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             _diskBytes = 0;
             try
             {
+                var retentionCutoff = _utcNow().AddDays(-Math.Max(1, _retentionDays()));
                 foreach (var (key, json) in _store.ReadSummaries())
                 {
-                    // The file couldn't be read this launch (another process holds it, an I/O error). That says nothing
-                    // about its contents, so the session waits for a later launch instead of being deleted.
-                    if (json == null) continue;
+                    if (json == null)
+                    {
+                        SkipUnreadable(key, retentionCutoff);
+                        continue;
+                    }
                     try
                     {
-                        SessionSummary summary = null;
-                        try
+                        // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
+                        var summary = ParseSummary(json, out bool newer);
+                        if (newer) continue;
+                        bool fromBackup = false;
+                        if (summary == null)
                         {
-                            var version = JObject.Parse(json).Value<int?>("formatVersion") ?? 0;
-                            // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
-                            if (version > SessionSummary.CurrentFormat) continue;
-                            summary = JsonConvert.DeserializeObject<SessionSummary>(json);
-                        }
-                        catch (Exception ex) { Logcat.Warning($"Dropped an unreadable offline session summary: {ex.Message}"); }
-
-                        if (summary == null || string.IsNullOrEmpty(summary.sessionId))
-                        {
-                            _store.DeleteSession(key);
-                            continue;
+                            // Routine summary writes aren't forced to the device, so a power cut can leave one empty. The
+                            // summary before it is older: records it doesn't count as sent go again, and the backend drops
+                            // the duplicates.
+                            summary = ParseSummary(_store.ReadBackupSummary(key), out newer);
+                            if (newer) continue;
+                            if (summary == null)
+                            {
+                                Logcat.Warning("Dropped an offline session whose summary couldn't be read.");
+                                _store.DeleteSession(key);
+                                continue;
+                            }
+                            fromBackup = true;
+                            Logcat.Warning($"Offline session {summary.sessionId}'s summary couldn't be read, so its backup was used. Records it doesn't count as sent go again.");
                         }
                         summary.fileKey = key;
-                        var session = new StoredSession { Summary = summary };
+                        var session = new StoredSession { Summary = summary, SummaryDirty = fromBackup };
                         if (summary.formatVersion < SessionSummary.CurrentFormat)
                         {
                             summary.formatVersion = SessionSummary.CurrentFormat;
@@ -214,14 +229,39 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                         foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
                         {
                             var state = summary.State(f);
-                            int count = state.ackedCount + _store.CountAfter(key, f, state.acked);
+                            var generations = _store.Generations(key, f);
+                            int later = generations.FindIndex(g => g > state.generation);
+                            if (!generations.Contains(state.generation) && later >= 0)
+                            {
+                                // A summary from before the stream moved to a newer file (a backup, or a write a power cut
+                                // lost). The oldest newer file is the stream: one newer still can only be a copy that never
+                                // finished, since a copy's source is deleted only after a summary names the copy. Nothing in
+                                // it counts as sent.
+                                state.generation = generations[later];
+                                state.acked = 0;
+                                state.ackedCount = 0;
+                                session.SummaryDirty = true;
+                            }
+                            else if (fromBackup && state.acked > _store.StreamSize(key, f, state.generation))
+                            {
+                                // A backup can point past the end of its file. Nothing in the file counts as sent then,
+                                // rather than records written since.
+                                state.acked = 0;
+                                state.ackedCount = 0;
+                            }
+                            // A file a compaction was killed in the middle of writing, or the one it was moving away from.
+                            foreach (int g in generations)
+                                if (g != state.generation) _store.DeleteStream(key, f, g);
+                            int count = state.ackedCount + _store.CountAfter(key, f, state.generation, state.acked);
                             if (count != state.count) { state.count = count; session.SummaryDirty = true; }
                         }
                         long bytes = _store.SummarySize(key);
                         foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
-                            bytes += _store.StreamSize(key, f);
+                            bytes += _store.StreamSize(key, f, summary.State(f).generation);
                         _sessions.Add(session);
                         _diskBytes += bytes;
+                        // Forced to the device, so the backup isn't the only copy again.
+                        if (fromBackup) WriteSummaryIfDirty(session, durable: true);
                     }
                     catch (Exception ex)
                     {
@@ -242,6 +282,48 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             foreach (var s in _sessions.ToList()) DropIfNeverSignedIn(s);
             EnforceRetention();
             EnforceBudget();
+        }
+
+        /// <summary>A summary from its JSON, or null when it doesn't parse or names no session. newer: a newer SDK wrote it.</summary>
+        private static SessionSummary ParseSummary(string json, out bool newer)
+        {
+            newer = false;
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                var version = JObject.Parse(json).Value<int?>("formatVersion") ?? 0;
+                if (version > SessionSummary.CurrentFormat) { newer = true; return null; }
+                var summary = JsonConvert.DeserializeObject<SessionSummary>(json);
+                return string.IsNullOrEmpty(summary?.sessionId) ? null : summary;
+            }
+            catch (Exception ex)
+            {
+                Logcat.Debug($"An offline session summary didn't parse: {ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// A session whose summary couldn't be read this launch (another process holds it, an I/O error). That says nothing
+        /// about its contents, so it waits for a later launch instead of being deleted, and its files count toward the disk
+        /// budget meanwhile. Once its summary was last written before the retention period, it's deleted unread: a summary
+        /// that can never be read would otherwise hold its share of the budget for good.
+        /// </summary>
+        private void SkipUnreadable(string key, DateTime retentionCutoff)
+        {
+            try
+            {
+                if (_store.SummaryWrittenAt(key) is DateTime writtenAt && writtenAt < retentionCutoff)
+                {
+                    Logcat.Warning("Deleted an offline session whose summary couldn't be read: it's older than the retention period.");
+                    _store.DeleteSession(key);
+                }
+                else _diskBytes += _store.SessionSize(key);
+            }
+            catch (Exception ex)
+            {
+                Logcat.Debug($"Couldn't size an offline session whose summary couldn't be read: {ex.Message}");
+            }
         }
 
         /// <summary>Drops sessions older than the retention period (offline RFC D3), as Dropped(Retention).</summary>
@@ -316,7 +398,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             foreach (var part in end.Parts)
             {
                 var state = session.Summary.State(part.File);
-                if (part.Epoch != state.epoch) continue; // the stream was emptied since; those records went with it
+                if (part.Generation != state.generation) continue; // the stream moved to a new file since; those positions are the old file's
                 int newlyAcked = part.Positions.Count(e => e > state.acked);
                 if (newlyAcked == 0) continue;
                 state.acked = Math.Max(state.acked, part.Positions[part.Positions.Count - 1]);
@@ -399,7 +481,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             FlushSession(_live);
             var all = new List<QueuedRecord>();
             foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
-                foreach (var (line, _) in _store.Read(_live.Summary.fileKey, f, _live.Summary.State(f).acked, int.MaxValue))
+                foreach (var (line, _) in _store.Read(_live.Summary.fileKey, f, _live.Summary.State(f).generation, _live.Summary.State(f).acked, int.MaxValue))
                     if (TryParseLine(line, out var r)) all.Add(r);
             return all;
         }
@@ -431,7 +513,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 int room = max - chunk.Records.Count;
                 if (room <= 0) break;
                 List<(string line, long position)> lines;
-                try { lines = _store.Read(session.Summary.fileKey, file, session.Summary.State(file).acked, room); }
+                var state = session.Summary.State(file);
+                try { lines = _store.Read(session.Summary.fileKey, file, state.generation, state.acked, room); }
                 catch (Exception ex)
                 {
                     // Another process holds the file, or an I/O error. Thrown from here it would end the transport's send
@@ -445,7 +528,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 }
                 _warnedReadFailure[(int)file] = false;
                 if (lines.Count == 0) continue;
-                var part = new ChunkPart { File = file, Epoch = session.Summary.State(file).epoch };
+                var part = new ChunkPart { File = file, Generation = state.generation };
                 foreach (var (line, position) in lines)
                 {
                     part.Positions.Add(position);
@@ -504,7 +587,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         private sealed class ChunkPart
         {
             public QueueFile File;
-            public int Epoch;
+            public int Generation;
             /// <summary>Each record's position, so an acknowledgement that overlaps an earlier one counts each record once.</summary>
             public readonly List<long> Positions = new List<long>();
         }
@@ -558,7 +641,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             var summary = session.Summary;
             try
             {
-                _store.Append(summary.fileKey, session.Buffers, (f, bytes) =>
+                var generations = new[] { summary.records.generation, summary.telemetry.generation, summary.storage.generation };
+                _store.Append(summary.fileKey, generations, session.Buffers, (f, bytes) =>
                 {
                     _diskBytes += bytes;
                     summary.State(f).count += session.Buffered(f);
@@ -582,37 +666,51 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         }
 
         /// <summary>
-        /// Empties a live stream the backend has answered for in full once it's large, so a long online session doesn't
-        /// grow on disk. The reset summary is written before the file is emptied. If that write fails the file stays as it
-        /// is, and if the app dies between the two, the next launch resends records the backend already has (it drops
-        /// duplicates by record ID). Emptying first could leave a summary pointing past the end of the file, and Load would
-        /// then take records appended since for sent.
+        /// Moves a live stream's unsent records to a new file once the backend has answered for CompactAtBytes of it, so a
+        /// long online session doesn't grow on disk, even while records keep arriving (steady logging never leaves the
+        /// file answered for in full). Only when the unsent part is no bigger than the sent part, so the copy costs no more
+        /// than it frees. The new file is forced to the device, then the summary naming it, then the old file is deleted.
+        /// Killed before the summary, the old file is still the stream and Load deletes the new one; after it, Load deletes
+        /// the old one. Either way nothing is lost, and nothing unsent is taken for sent. A chunk read from the old file
+        /// can't acknowledge the new one, since the generation changed: its records go again.
         /// </summary>
         private void CompactLive()
         {
+            string key = _live.Summary.fileKey;
             foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
             {
-                if (_live.Buffered(f) > 0) continue;
                 var state = _live.Summary.State(f);
-                string key = _live.Summary.fileKey;
-                if (state.acked < CompactAtBytes || _store.StreamSize(key, f) != state.acked) continue;
-                var before = (state.acked, state.count, state.ackedCount, state.epoch);
-                state.Reset();
+                if (state.acked < CompactAtBytes) continue;
+                var before = (state.acked, state.count, state.ackedCount, state.generation);
+                if (_store.StreamSize(key, f, before.generation) - before.acked > before.acked) continue;
+                int next = before.generation + 1;
+                try { _diskBytes += _store.CopyTail(key, f, before.generation, before.acked, next); }
+                catch (Exception ex)
+                {
+                    Logcat.Debug($"Couldn't compact an offline queue stream: {ex.Message}");
+                    continue;
+                }
+                state.generation = next;
+                state.acked = 0;
+                state.count = before.count - before.ackedCount;
+                state.ackedCount = 0;
                 _live.SummaryDirty = true;
                 if (!WriteSummaryIfDirty(_live, durable: true))
                 {
-                    (state.acked, state.count, state.ackedCount, state.epoch) = before;
+                    // The summary on disk still names the old file, so the stream stays there.
+                    (state.acked, state.count, state.ackedCount, state.generation) = before;
+                    TryDeleteStream(key, f, next);
                     continue;
                 }
-                try { _diskBytes -= _store.Truncate(key, f); }
-                catch (Exception ex)
-                {
-                    // The file still holds what the new summary says is gone, so the old state goes back and is written again.
-                    (state.acked, state.count, state.ackedCount, state.epoch) = before;
-                    _live.SummaryDirty = true;
-                    Logcat.Debug($"Couldn't compact an offline queue stream: {ex.Message}");
-                }
+                TryDeleteStream(key, f, before.generation);
             }
+        }
+
+        /// <summary>Deletes a stream file the summary doesn't name. One that can't be deleted now is deleted by Load.</summary>
+        private void TryDeleteStream(string key, QueueFile file, int generation)
+        {
+            try { _diskBytes -= _store.DeleteStream(key, file, generation); }
+            catch (Exception ex) { Logcat.Debug($"Couldn't delete an old offline queue file: {ex.Message}"); }
         }
 
         /// <summary>
@@ -630,20 +728,19 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 var state = s.Summary.telemetry;
                 try
                 {
-                    if (_store.StreamSize(s.Summary.fileKey, QueueFile.Telemetry) == 0) continue;
+                    if (_store.StreamSize(s.Summary.fileKey, QueueFile.Telemetry, state.generation) == 0) continue;
                     int dropped = state.Pending;
-                    var before = (state.acked, state.count, state.ackedCount, state.epoch);
+                    var before = (state.acked, state.count, state.ackedCount, state.generation);
                     state.Reset();
                     s.SummaryDirty = true;
-                    // The live session appends again from the start of the file, so its reset summary goes first, as in
-                    // CompactLive: a summary lost after the delete would put the old offset past the new records, and the
-                    // next launch would take them for sent. A sealed session gets no new records, so its order doesn't matter.
+                    // The live session goes on appending to the new file, so its summary names it before the old one goes,
+                    // as in CompactLive. A sealed session gets no new records, so its order doesn't matter.
                     if (s == _live && !WriteSummaryIfDirty(s, durable: true))
                     {
-                        (state.acked, state.count, state.ackedCount, state.epoch) = before;
+                        (state.acked, state.count, state.ackedCount, state.generation) = before;
                         continue;
                     }
-                    _diskBytes -= _store.DeleteStream(s.Summary.fileKey, QueueFile.Telemetry);
+                    _diskBytes -= _store.DeleteStream(s.Summary.fileKey, QueueFile.Telemetry, before.generation);
                     WriteSummaryIfDirty(s);
                     Logcat.Warning($"The offline queue is over its disk budget, so it dropped {dropped} telemetry records of session {s.SessionId}.");
                     if (dropped > 0) OnDropped?.Invoke(s.SessionId, dropped, AbxrObserver.DropReason.Retention, null);

@@ -1,7 +1,8 @@
 // Copyright (c) 2026 ArborXR. All rights reserved.
 // PlayMode: the device-auth loop retries transient failures with backoff, latches refusals for the session, and stops
 // when EndSession or StartNewSession clears the session it belonged to. It reports its first transient failure as
-// OnAuthCompleted(false), then only a later success.
+// OnAuthCompleted(false), then only a later success. SetUserData while device auth is out or retrying is saved with the
+// session and synced once it signs in.
 // Drives the real AbxrAuthService with a scripted transport, so no network is involved.
 // AuthFailureClassificationTests (EditMode) pins the classification table itself.
 using System;
@@ -425,14 +426,124 @@ public class AuthRetryTests : AbxrPlayModeTestBase
         Assert.AreEqual("The session ended before user data was synced.", syncError);
     }
 
+    [UnityTest]
+    public IEnumerator SetUserData_WhileTheFirstRequestIsOut_IsSavedWithTheSession()
+    {
+        // An app names each learner right after StartNewSession, before device auth has answered.
+        var transport = UseScriptedTransport(Offline);
+        transport.Hold = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => transport.AuthCalls >= 1, 5f);
+
+        Abxr.SetUserId("learner-1");
+
+        Assert.AreEqual("learner-1", transport.LastSignIn?.userData?["id"],
+            "User data set while device auth is out must be saved with the session, so a replay sends it.");
+        Abxr.EndSession();
+        transport.Hold = false;
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_WhileDeviceAuthRetriesOffline_IsSavedWithTheSession()
+    {
+        // An app with no login records offline: OnAuthCompleted(false) says the SDK is retrying, and the app goes on.
+        var transport = UseScriptedTransport(Offline);
+        ExpectRetryingReport();
+        bool reported = false;
+        Abxr.OnAuthCompleted += (success, error) => reported = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => reported, 5f);
+
+        Abxr.SetUserData("learner-2", new Dictionary<string, string> { ["cohort"] = "a" });
+
+        var saved = transport.LastSignIn?.userData;
+        Assert.IsNotNull(saved, "User data set while device auth retries offline must be saved with the session.");
+        Assert.AreEqual("learner-2", saved["id"]);
+        Assert.AreEqual("a", saved["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_WhileOffline_SyncsOnceTheSessionSignsIn()
+    {
+        var transport = UseScriptedTransport(Authorized);
+        transport.AnswerNextWith(Offline);
+        ExpectRetryingReport();
+        bool reported = false;
+        bool? synced = null;
+        Abxr.OnAuthCompleted += (success, error) => reported = true;
+        Abxr.OnUserDataSyncCompleted = (success, error) => synced = success;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => reported, 5f);
+
+        Abxr.SetUserId("learner-3");
+        yield return WaitFor(() => synced.HasValue, 10f);
+
+        Assert.AreEqual(true, synced, "Once the session signs in, the user data set offline must be synced.");
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("learner-3", transport.LastPayload.authMechanism?["id"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_AfterATextAnswer_WhenTheOrgKeepsNoPii_KeepsTheUserTheAnswerNamed()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "text", prompt = "Employee ID", domain = "" });
+        yield return AnswerThenSetUserData(transport, "Sam");
+
+        // lib-backend names a text answer's user by the answer as typed, and a custom sign-in's by its id (else email, name or
+        // username), dropping the user when there's none. With PII off it sends back no id for the SDK to resend.
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("Sam", transport.LastPayload.authMechanism?["id"]);
+        Assert.AreEqual("B", transport.LastPayload.authMechanism?["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_AfterAnEmailAnswer_WhenTheOrgKeepsNoPii_KeepsTheUserTheAnswerNamed()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "email", prompt = "Email", domain = "" });
+        yield return AnswerThenSetUserData(transport, " Sam@Example.com");
+
+        // lib-backend lowercases and trims an email answer before naming its user, but takes a custom sign-in's email as sent.
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("sam@example.com", transport.LastPayload.authMechanism?["id"]);
+        Assert.AreEqual("B", transport.LastPayload.authMechanism?["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_WithAnIdAfterAnAnswer_SendsTheAppsId()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "text", prompt = "Employee ID", domain = "" });
+        yield return AnswerThenSetUserData(transport, "Sam", id: "learner-7");
+
+        Assert.AreEqual("learner-7", transport.LastPayload.authMechanism?["id"]);
+    }
+
+    /// <summary>Signs in with the answer (the scripted success carries no userData, as lib-backend's does when the org keeps no PII), then sets a cohort and waits for the sync.</summary>
+    private IEnumerator AnswerThenSetUserData(ScriptedAuthTransport transport, string answer, string id = null)
+    {
+        bool reported = false;
+        bool? synced = null;
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted(answer);
+        Abxr.OnAuthCompleted += (success, error) => reported = success;
+        Abxr.OnUserDataSyncCompleted = (success, error) => synced = success;
+        transport.ConfigJson = "{}"; // a failed GET config treats the sign-in as none
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => reported, 10f);
+        Assert.IsTrue(reported, "The answer signs in.");
+        Assert.AreEqual(answer, transport.LastPayload.authMechanism?["prompt"]);
+
+        Abxr.SetUserData(id, new Dictionary<string, string> { ["cohort"] = "B" });
+        yield return WaitFor(() => synced.HasValue, 10f);
+        Assert.AreEqual(true, synced);
+    }
+
     /// <summary>Routes device auth through a transport that always answers with the given result, with valid-looking legacy credentials and a 1s base retry interval.</summary>
-    private ScriptedAuthTransport UseScriptedTransport(AuthTransportResult response)
+    private ScriptedAuthTransport UseScriptedTransport(AuthTransportResult response, AuthMechanism signIn = null)
     {
         var transport = new ScriptedAuthTransport(response);
         AbxrSubsystem.Instance.AuthServiceForTesting.SetTransportGetter(() => transport);
         SetRuntimeAuth(new RuntimeAuthConfig
         {
-            authMechanism = new AuthMechanism { type = "none", prompt = "", domain = "" },
+            authMechanism = signIn ?? new AuthMechanism { type = "none", prompt = "", domain = "" },
             useAppTokens = false,
             buildType = "development",
             appId = "12345678-1234-1234-1234-123456789012",
@@ -517,7 +628,8 @@ public class AuthRetryTests : AbxrPlayModeTestBase
                 authSecret = payload.authSecret,
                 appInstanceToken = payload.appInstanceToken,
                 priorAppInstanceId = payload.priorAppInstanceId,
-                deviceId = payload.deviceId
+                deviceId = payload.deviceId,
+                authMechanism = payload.authMechanism != null ? new Dictionary<string, string>(payload.authMechanism) : null
             };
             var response = _nextResponses.Count > 0 ? _nextResponses.Dequeue() : _response;
             while (Hold || HoldCall(call))
@@ -583,7 +695,9 @@ public class AuthRetryTests : AbxrPlayModeTestBase
 
         public void SealSession() { }
         public void ClearAllPending(AbxrObserver.DropReason reason) { }
-        public void SaveSignIn(SavedSignIn signIn) { }
+        /// <summary>The latest sign-in the SDK saved with the session.</summary>
+        public SavedSignIn LastSignIn { get; private set; }
+        public void SaveSignIn(SavedSignIn signIn) => LastSignIn = signIn;
         public Abxr.UploadStatus GetUploadStatus() => default;
         public List<EventPayload> GetPendingEventsForTesting() => new List<EventPayload>();
         public List<LogPayload> GetPendingLogsForTesting() => new List<LogPayload>();

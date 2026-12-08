@@ -47,6 +47,12 @@ namespace AbxrLib.Runtime.Services.Auth
         public bool Authenticated { get; private set; }
         public AuthResponse ResponseData { get; private set; } = new();
 
+        /// <summary>
+        /// This session's device sign-in got a token, which proves the connection. The PIN or email step may still be open:
+        /// <see cref="Authenticated"/> waits for it, but replaying earlier sessions doesn't need it.
+        /// </summary>
+        internal bool DeviceSignedIn => !string.IsNullOrEmpty(ResponseData?.Token) && !string.IsNullOrEmpty(ResponseData?.Secret);
+
         // ── Constants ────────────────────────────────────────────────
         private const float ReAuthPollSeconds = 60f;
         private const int ReAuthThresholdSeconds = 120;
@@ -224,8 +230,10 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _offlineSignInReported;
         /// <summary>The offline sign-in was skipped (guest access), so the online one skips the prompt too.</summary>
         private bool _offlineSignInSkipped;
-        /// <summary>What SetUserData added after an offline sign-in, synced once the session signs in online.</summary>
+        /// <summary>What SetUserData added before the session signed in online, synced once it does.</summary>
         private Dictionary<string, string> _offlineUserData;
+        /// <summary>The session's device authentication hasn't finished: its first request is out, or it's retrying offline.</summary>
+        private bool _deviceAuthPending;
 
         /// <summary>
         /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until the session signs in online,
@@ -471,12 +479,20 @@ namespace AbxrLib.Runtime.Services.Auth
             var transport = _getTransport?.Invoke();
             if (transport == null || transport.IsServiceTransport) return;
             bool hasLogin = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
+            // A sign-in answer replaces _userData with the backend's, so user data set offline that AuthSucceeded hasn't
+            // synced yet is kept from _offlineUserData.
+            var userData = _userData != null ? new Dictionary<string, string>(_userData) : null;
+            if (_offlineUserData != null)
+            {
+                userData ??= new Dictionary<string, string>();
+                foreach (var kvp in _offlineUserData) userData[kvp.Key] = kvp.Value;
+            }
             transport.SaveSignIn(new SavedSignIn
             {
                 payload = SavedSignIn.WithoutCredentials(_payload),
                 loginType = hasLogin ? _authMechanism.type : null,
                 loginValue = hasLogin ? _enteredAuthValue : null,
-                userData = _userData != null ? new Dictionary<string, string>(_userData) : null,
+                userData = userData,
                 signedInOnline = _signedInOnline,
                 appKey = SavedSignIn.AppKeyOf(_payload),
                 orgKey = SavedSignIn.OrgKeyOf(_payload),
@@ -804,6 +820,7 @@ namespace AbxrLib.Runtime.Services.Auth
             }
             if (deviceAuth)
             {
+                _deviceAuthPending = true;
                 yield return _runner.StartCoroutine(AuthRequestCoroutine((ok, err) =>
                 {
                     authOk = ok;
@@ -824,6 +841,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 }));
                 // EndSession or StartNewSession cleared the session this attempt belonged to (possibly while it was retrying).
                 if (generation != _sessionGeneration) yield break;
+                _deviceAuthPending = false;
                 if (!authOk)
                 {
                     _attemptActive = false;
@@ -1590,6 +1608,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _offlineSignInReported = false;
             _offlineSignInSkipped = false;
             _offlineUserData = null;
+            _deviceAuthPending = false;
             _deviceAuthDeferredByHandoff = false;
             _handoffSessionJson = null;
             _handoffSessionId = null;
@@ -1885,9 +1904,10 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="additionalUserData">Optional key-value pairs to merge with existing UserData (overwrites existing keys). May be empty to clear all userData.</param>
         public void SetUserData(string id = null, Dictionary<string, string> additionalUserData = null)
         {
-            if (!Authenticated && _offlineSignInReported)
+            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending))
             {
-                // Signed in offline: keep it with the session (a replay sends it) and sync it once online.
+                // Signed in offline, or device auth is still out or retrying offline (an app with no login records anyway):
+                // keep it with the session (a replay sends it) and sync it once the session signs in.
                 _offlineUserData ??= new Dictionary<string, string>();
                 if (!string.IsNullOrEmpty(id)) _offlineUserData["id"] = id;
                 if (additionalUserData != null)
@@ -1895,7 +1915,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 _userData ??= new Dictionary<string, string>();
                 foreach (var kvp in _offlineUserData) _userData[kvp.Key] = kvp.Value;
                 SaveSignIn();
-                Logcat.Info("Offline: the user data is saved with the session and synced once the device is online.");
+                Logcat.Info("Not signed in yet: the user data is saved with the session and synced once it signs in.");
                 return;
             }
             if (!Authenticated)
@@ -1952,6 +1972,13 @@ namespace AbxrLib.Runtime.Services.Auth
                 OnUserDataSyncCompleted?.Invoke(false, "The session ended before user data was synced.");
         }
         
+        /// <summary>
+        /// The id lib-backend names an email or text answer's user by: an email lowercased and trimmed, as its email sign-in
+        /// reads it; a text answer as typed. It sends this id back in userData only when the org keeps PII.
+        /// </summary>
+        internal static string AnswerUserId(string loginType, string loginValue) =>
+            loginType == "email" ? loginValue.Trim().ToLowerInvariant() : loginValue;
+
         /// <summary>True when the dict has a non-empty "type" (user authentication or custom). Without type, we omit authMechanism so device authentication sends no auth_mechanism (prompt/inputSource alone are not meaningful).</summary>
         private static bool IsAuthMechanismMeaningful(Dictionary<string, string> dict)
         {
@@ -1973,6 +2000,11 @@ namespace AbxrLib.Runtime.Services.Auth
                     if (item.Key != "type" && item.Key != "prompt" && item.Key != "inputSource")
                         dict[item.Key] = item.Value;
                 }
+                // lib-backend names a custom sign-in's user from its id (else email, name or username) and drops the user it had
+                // when there's none. When the org keeps no PII it sends back no id, so keep the user the answer named.
+                bool answered = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
+                if (answered && !dict.Keys.Any(k => string.Equals(k, "id", StringComparison.OrdinalIgnoreCase)))
+                    dict["id"] = AnswerUserId(_authMechanism.type, _enteredAuthValue);
                 return dict;
             }
 

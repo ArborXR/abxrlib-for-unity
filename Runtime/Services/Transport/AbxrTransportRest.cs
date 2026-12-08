@@ -319,6 +319,16 @@ namespace AbxrLib.Runtime.Services.Transport
             ? Configuration.Instance.storageEntriesPerSendAttempt
             : Configuration.Instance.dataEntriesPerSendAttempt);
 
+        /// <summary>
+        /// Records per request when a session recorded earlier is replayed. lib-backend allows each session 30 data requests a
+        /// minute, so at the live size an hour of headset tracking (about 22,000 records) takes over 20 minutes to upload.
+        /// A request the backend finds too large (413) is split in halves, so a big chunk can't hold anything up.
+        /// </summary>
+        internal const int ReplayDataChunkSize = 256;
+
+        private static int ReplayChunkSize(RecordStream stream) =>
+            stream == RecordStream.Storage ? ChunkSize(stream) : Math.Max(ChunkSize(stream), ReplayDataChunkSize);
+
         /// <summary>Sends at the next tick, and writes buffered records to disk now (the app may be losing focus or going to sleep).</summary>
         public void ForceSend()
         {
@@ -458,6 +468,7 @@ namespace AbxrLib.Runtime.Services.Transport
         internal void SendPendingWithoutWaiting()
         {
             if (!TryGetLiveToken(out string token, out string secret)) return;
+            bool hasUser = LiveSessionHasUser;
             foreach (var stream in new[] { RecordStream.Data, RecordStream.Storage })
             {
                 var inFlight = _liveInFlight[(int)stream];
@@ -466,7 +477,7 @@ namespace AbxrLib.Runtime.Services.Transport
                     // A chunk already out holds the oldest records. In memory, the session's records are dropped as soon as
                     // this returns, so send everything else now; on disk, the rest is sealed and replayed.
                     if (_queue.IsDurable) continue;
-                    SendAllButInFlight(stream, inFlight, token, secret);
+                    SendAllButInFlight(stream, inFlight, token, secret, hasUser);
                     continue;
                 }
                 while (true)
@@ -478,12 +489,12 @@ namespace AbxrLib.Runtime.Services.Transport
                         if (chunk == null) break;
                         _queue.Ack(chunk);
                     }
-                    PostWithoutWaiting(chunk, token, secret);
+                    PostWithoutWaiting(chunk, token, secret, hasUser);
                 }
             }
         }
 
-        private void SendAllButInFlight(RecordStream stream, RecordChunk inFlight, string token, string secret)
+        private void SendAllButInFlight(RecordStream stream, RecordChunk inFlight, string token, string secret, bool hasUser)
         {
             var rest = new List<QueuedRecord>();
             lock (_lock)
@@ -499,14 +510,17 @@ namespace AbxrLib.Runtime.Services.Transport
                 var chunk = new RecordChunk { SessionId = inFlight.SessionId, Stream = stream };
                 chunk.Records.AddRange(rest.GetRange(i, Math.Min(size, rest.Count - i)));
                 lock (_lock) { _queue.Ack(chunk); }
-                PostWithoutWaiting(chunk, token, secret);
+                PostWithoutWaiting(chunk, token, secret, hasUser);
             }
         }
 
-        private void PostWithoutWaiting(RecordChunk chunk, string token, string secret)
+        private void PostWithoutWaiting(RecordChunk chunk, string token, string secret, bool hasUser)
         {
-            string json = QueuedRecord.ToJson(chunk.Stream, chunk.Records);
-            var ids = QueuedRecord.ObserverIds(chunk.Records);
+            var records = Sendable(chunk.Stream, chunk.Records, hasUser, out var noUser);
+            ReportNoUser(noUser);
+            if (records.Count == 0) return;
+            string json = QueuedRecord.ToJson(chunk.Stream, records);
+            var ids = QueuedRecord.ObserverIds(records);
             string kind = chunk.Stream == RecordStream.Storage ? "storage" : "data";
             var request = new UnityWebRequest(RestUri(PathFor(chunk.Stream)), "POST");
             Utils.BuildRequest(request, json);
@@ -531,9 +545,12 @@ namespace AbxrLib.Runtime.Services.Transport
         private void FlushLiveSync()
         {
             if (!TryGetLiveToken(out string token, out string secret)) return;
+            bool hasUser = LiveSessionHasUser;
             float deadline = Time.realtimeSinceStartup + QuitFlushBudgetSeconds;
             foreach (var stream in new[] { RecordStream.Data, RecordStream.Storage })
             {
+                // Its user isn't known yet: the storage is sealed with the session, and the replay signs it in with its user.
+                if (stream == RecordStream.Storage && UserMayStillBeNamed(hasUser)) continue;
                 // A chunk already out holds the oldest records: sending from the acked offset would send them again. The
                 // rest of that stream is sealed with the session and replayed once the chunk has its answer.
                 if (IsLiveInFlight(stream)) continue;
@@ -542,19 +559,20 @@ namespace AbxrLib.Runtime.Services.Transport
                     RecordChunk chunk;
                     lock (_lock) { chunk = _queue.PeekLive(stream, ChunkSize(stream)); }
                     if (chunk == null) break;
-                    if (!SendChunkSync(chunk, token, secret)) return;
+                    if (!SendChunkSync(chunk, token, secret, hasUser)) return;
                 }
             }
         }
 
-        private bool SendChunkSync(RecordChunk chunk, string token, string secret)
+        private bool SendChunkSync(RecordChunk chunk, string token, string secret, bool hasUser)
         {
-            if (chunk.Records.Count == 0) { Acknowledge(chunk); return true; }
+            var records = Sendable(chunk.Stream, chunk.Records, hasUser, out var noUser);
+            if (records.Count == 0) { Acknowledge(chunk); ReportNoUser(noUser); return true; }
             UnityWebRequest request = null;
             string kind = chunk.Stream == RecordStream.Storage ? "storage" : "data";
             try
             {
-                string json = QueuedRecord.ToJson(chunk.Stream, chunk.Records);
+                string json = QueuedRecord.ToJson(chunk.Stream, records);
                 request = new UnityWebRequest(RestUri(PathFor(chunk.Stream)), "POST");
                 Utils.BuildRequest(request, json);
                 AbxrAuthService.SignRequest(request, token, secret, json);
@@ -564,8 +582,8 @@ namespace AbxrLib.Runtime.Services.Transport
                 bool sent = request.result == UnityWebRequest.Result.Success;
                 if (!sent)
                     Logcat.Warning($"Sync flush ({kind}) failed ({request.responseCode}): {request.error}");
-                ReportSent(QueuedRecord.ObserverIds(chunk.Records), sent, request.responseCode, request.error);
-                if (sent) Acknowledge(chunk);
+                ReportSent(QueuedRecord.ObserverIds(records), sent, request.responseCode, request.error);
+                if (sent) { Acknowledge(chunk); ReportNoUser(noUser); }
                 return sent;
             }
             catch (Exception ex)
@@ -585,6 +603,15 @@ namespace AbxrLib.Runtime.Services.Transport
             secret = _authService.ResponseData?.Secret;
             return _authService.Authenticated && !string.IsNullOrEmpty(token) && !string.IsNullOrEmpty(secret);
         }
+
+        /// <summary>Whether the live session's token has a user, so it can send user-scope storage.</summary>
+        private bool LiveSessionHasUser => AuthResponse.HasUser(_authService.ResponseData);
+
+        /// <summary>
+        /// The live session has no user yet, but a sign-in is out that may give it one: the user data set before it signed
+        /// in (SetUserData's sign-in, right after AuthSucceeded), or a token refresh. Storage waits for its answer.
+        /// </summary>
+        private bool UserMayStillBeNamed(bool hasUser) => !hasUser && _authService.IsAuthenticationAttemptActive;
 
         private void Acknowledge(RecordChunk chunk)
         {
@@ -653,6 +680,13 @@ namespace AbxrLib.Runtime.Services.Transport
             if (storage) _lastStorageCallTime = Time.time; else _lastDataCallTime = Time.time;
             SetNextSend(stream, Time.time + Configuration.Instance.sendNextBatchWaitSeconds);
             if (!TryGetLiveToken(out string token, out string secret)) yield break;
+            bool hasUser = LiveSessionHasUser;
+            if (storage && UserMayStillBeNamed(hasUser))
+            {
+                // Sending now would drop user entries the answer may yet have a user for. Try again shortly.
+                SetNextSend(stream, Time.time + 1f);
+                yield break;
+            }
 
             // The token belongs to the session that's live now. If the session ends between chunks, the next live session's
             // records wait for its own token.
@@ -660,14 +694,14 @@ namespace AbxrLib.Runtime.Services.Transport
             for (int sent = 0; sent < MaxChunksPerSend && !_stopped; sent++)
             {
                 bool more = false;
-                yield return SendLiveChunk(stream, token, secret, sessionId, id => sessionId = id, m => more = m);
+                yield return SendLiveChunk(stream, token, secret, hasUser, sessionId, id => sessionId = id, m => more = m);
                 if (!more) yield break;
             }
             SetNextSend(stream, 0);
         }
 
         /// <summary>Sends the live session's next chunk. more is true when it was accepted and more is waiting.</summary>
-        private IEnumerator SendLiveChunk(RecordStream stream, string token, string secret, string expectedSessionId, Action<string> sessionId, Action<bool> more)
+        private IEnumerator SendLiveChunk(RecordStream stream, string token, string secret, bool hasUser, string expectedSessionId, Action<string> sessionId, Action<bool> more)
         {
             more(false);
             RecordChunk chunk;
@@ -686,7 +720,7 @@ namespace AbxrLib.Runtime.Services.Transport
             // that was out when the session was sealed still finishes as that session.
             try
             {
-                yield return Upload(chunk.Stream, chunk.Records, token, secret, () => generation == _clearGeneration && !_stopped, r => result = r);
+                yield return Upload(chunk.Stream, chunk.Records, token, secret, hasUser, () => generation == _clearGeneration && !_stopped, r => result = r);
             }
             finally
             {
@@ -750,11 +784,44 @@ namespace AbxrLib.Runtime.Services.Transport
         /// timeout, 408 or 5xx retries a few times and then gives up (Retry). 429 and 401 return at once. 400, 413 and 422
         /// split the records in halves until the backend's refusal is down to single records, which are dropped as
         /// Rejected, so one bad record can't hold up the others or come back forever. Any other 4xx refuses the request,
-        /// not a record, so it returns Retry and the records stay queued.
+        /// not a record, so it returns Retry and the records stay queued. hasUser says whether the token's session has a
+        /// user: without one, user-scope storage is left out (see <see cref="Sendable"/>).
         /// </summary>
-        internal IEnumerator Upload(RecordStream stream, List<QueuedRecord> records, string token, string secret, Func<bool> stillValid, Action<ChunkResult> done)
+        internal IEnumerator Upload(RecordStream stream, List<QueuedRecord> records, string token, string secret, bool hasUser, Func<bool> stillValid, Action<ChunkResult> done)
         {
-            yield return UploadPart(stream, records, token, secret, stillValid, done, new List<string>());
+            var sendable = Sendable(stream, records, hasUser, out var noUser);
+            ChunkResult result = default;
+            yield return UploadPart(stream, sendable, token, secret, stillValid, r => result = r, new List<string>());
+            if (result.Outcome == ChunkOutcome.Done && stillValid()) ReportNoUser(noUser);
+            done(result);
+        }
+
+        /// <summary>
+        /// The records a session's token can send. lib-backend refuses a whole request (403) with user-scope storage in it
+        /// when the session has no user, which would keep it and everything queued behind it from ever sending. A write
+        /// made before the session signed in can only find that out now, so it's left out, in noUser, and the chunk is
+        /// acknowledged without it once the rest is sent.
+        /// </summary>
+        internal static List<QueuedRecord> Sendable(RecordStream stream, List<QueuedRecord> records, bool hasUser, out List<QueuedRecord> noUser)
+        {
+            noUser = null;
+            if (stream != RecordStream.Storage || hasUser) return records;
+            var sendable = new List<QueuedRecord>(records.Count);
+            foreach (var record in records)
+            {
+                if (record.Payload is StoragePayload storage && storage.scope == UserScope) (noUser ??= new List<QueuedRecord>()).Add(record);
+                else sendable.Add(record);
+            }
+            return noUser == null ? records : sendable;
+        }
+
+        private static readonly string UserScope = Utils.PascalToCamelCase(nameof(global::Abxr.StorageScope.User));
+
+        private static void ReportNoUser(List<QueuedRecord> noUser)
+        {
+            if (noUser == null) return;
+            Logcat.Info($"Dropped {noUser.Count} user storage entries: their session signed in without a user.");
+            AbxrObserver.Sent(QueuedRecord.ObserverIds(noUser), AbxrObserver.SendStatus.Dropped, dropReason: AbxrObserver.DropReason.NoUser);
         }
 
         private IEnumerator UploadPart(RecordStream stream, List<QueuedRecord> records, string token, string secret, Func<bool> stillValid, Action<ChunkResult> done, List<string> rejected)
@@ -888,7 +955,9 @@ namespace AbxrLib.Runtime.Services.Transport
         {
 #if !(UNITY_WEBGL && !UNITY_EDITOR)
             // A token for the live session is the proof of connection: replay never runs before the live device auth succeeds.
-            if (_replayer == null || _replayer.IsRunning || !TryGetLiveToken(out _, out _)) return;
+            // It doesn't wait for the PIN or email step, which a learner may not be able to finish: each replayed session
+            // signs in as itself, so a session that ended offline uploads (and reaches its LMS) as soon as the app is online.
+            if (_replayer == null || _replayer.IsRunning || !_authService.DeviceSignedIn) return;
             if (!_replayer.ShouldRun(Time.realtimeSinceStartup)) return;
             _replayCoroutine = _runner.StartCoroutine(RunReplay());
 #endif
@@ -912,10 +981,10 @@ namespace AbxrLib.Runtime.Services.Transport
             // stillCurrent only matters to the service transport's rebind wait. The replayer checks its own run after sign-in.
             public IEnumerator SignIn(AuthPayload payload, Action<AuthTransportResult> done) => _transport.AuthRequestCoroutine(payload, () => true, done);
 
-            public IEnumerator Upload(RecordChunk chunk, string token, string secret, Action<ChunkResult> done)
+            public IEnumerator Upload(RecordChunk chunk, string token, string secret, bool hasUser, Action<ChunkResult> done)
             {
                 int generation = _transport._clearGeneration;
-                return _transport.Upload(chunk.Stream, chunk.Records, token, secret, () => generation == _transport._clearGeneration && !_transport._stopped, done);
+                return _transport.Upload(chunk.Stream, chunk.Records, token, secret, hasUser, () => generation == _transport._clearGeneration && !_transport._stopped, done);
             }
 
             public AuthPayload CurrentCredentials() => _transport._authService.CredentialsForReplay();
@@ -926,7 +995,7 @@ namespace AbxrLib.Runtime.Services.Transport
 
             public void RevokePairing() => _transport._authService.RevokePairingFromReplay();
 
-            public int ChunkSize(RecordStream stream) => AbxrTransportRest.ChunkSize(stream);
+            public int ChunkSize(RecordStream stream) => AbxrTransportRest.ReplayChunkSize(stream);
 
             public float Now => Time.realtimeSinceStartup;
 

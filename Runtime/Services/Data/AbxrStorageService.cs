@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using AbxrLib.Runtime.Core;
 using AbxrLib.Runtime.Services.Auth;
 using AbxrLib.Runtime.Services.Transport;
+using AbxrLib.Runtime.Types;
 using UnityEngine;
 
 namespace AbxrLib.Runtime.Services.Data
@@ -12,12 +13,14 @@ namespace AbxrLib.Runtime.Services.Data
     {
         private readonly AbxrAuthService _authService;
         private readonly Func<IAbxrTransport> _getTransport;
+        private readonly Func<bool> _isRecording;
 
-        internal AbxrStorageService(AbxrAuthService authService, MonoBehaviour runner, Func<IAbxrTransport> getTransport)
+        internal AbxrStorageService(AbxrAuthService authService, MonoBehaviour runner, Func<IAbxrTransport> getTransport, Func<bool> isRecording = null)
         {
             _authService = authService ?? throw new ArgumentNullException(nameof(authService));
             _ = runner ?? throw new ArgumentNullException(nameof(runner));
             _getTransport = getTransport ?? throw new ArgumentNullException(nameof(getTransport));
+            _isRecording = isRecording ?? (() => true);
         }
 
         // AbxrTransportRest manages its own send schedule via its internal tick coroutine.
@@ -30,16 +33,33 @@ namespace AbxrLib.Runtime.Services.Data
         {
             name ??= "";
             entry ??= new Dictionary<string, string>();
-            // User-scoped storage needs a signed-in user; device scope only needs the app to be authenticated.
-            var drop = !_authService.Authenticated ? AbxrObserver.DropReason.NotAuthenticated
-                : scope == Abxr.StorageScope.User && _authService.ResponseData?.UserId == null ? AbxrObserver.DropReason.NoUser
-                : AbxrObserver.DropReason.None;
-            var transport = drop == AbxrObserver.DropReason.None ? _getTransport() : null;
+            var transport = _getTransport();
+            var drop = DropReasonFor(transport, scope);
+            if (drop != AbxrObserver.DropReason.None) transport = null;
             if (!AbxrObserver.IsObserved) { transport?.StorageAdd(name, entry, scope, policy); return; }
             long id = AbxrObserver.NextId();
             AbxrDataService.Report(id, AbxrObserver.RecordKind.Storage, name, null, entry,
                 transport?.StorageAdd(name, entry, scope, policy, id),
                 drop == AbxrObserver.DropReason.None ? AbxrObserver.DropReason.NotRecording : drop);
+        }
+
+        /// <summary>
+        /// Why a write isn't kept, or None. Over REST, a write made while the session is signing in (device auth retrying
+        /// offline, or a sign-in prompt open) is kept with the session, so an offline session uploads it when it's replayed.
+        /// A user-scope one waits for the sign-in to name the user, and the transport drops it then if there's none. With no
+        /// sign-in under way (after EndSession, before StartAuthentication, while the transport is being chosen) it's dropped:
+        /// it would go to whoever signs in next. The service transport sends right away, so it needs a signed-in session.
+        /// </summary>
+        private AbxrObserver.DropReason DropReasonFor(IAbxrTransport transport, Abxr.StorageScope scope)
+        {
+            if (!_isRecording()) return AbxrObserver.DropReason.NotRecording;
+            if (!_authService.Authenticated)
+                return transport != null && !transport.IsServiceTransport && _authService.IsAuthenticationAttemptActive
+                    ? AbxrObserver.DropReason.None
+                    : AbxrObserver.DropReason.NotAuthenticated;
+            return scope == Abxr.StorageScope.User && !AuthResponse.HasUser(_authService.ResponseData)
+                ? AbxrObserver.DropReason.NoUser
+                : AbxrObserver.DropReason.None;
         }
 
         public IEnumerator Get(string name, Abxr.StorageScope scope, Action<List<Dictionary<string, string>>> callback)

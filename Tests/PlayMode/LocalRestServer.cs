@@ -32,7 +32,7 @@ public sealed class LocalRestServer : IDisposable
     }
 
     private readonly HttpListener _listener = new HttpListener();
-    private readonly ConcurrentQueue<(string path, string body)> _requests = new ConcurrentQueue<(string, string)>();
+    private readonly ConcurrentQueue<(string path, string body, string token)> _requests = new ConcurrentQueue<(string, string, string)>();
     private readonly ManualResetEventSlim _released = new ManualResetEventSlim(true);
     public string Url { get; }
     public volatile int StatusCode = 200;
@@ -60,13 +60,17 @@ public sealed class LocalRestServer : IDisposable
 
     public List<string> Bodies(string path) => _requests.Where(r => r.path == path).Select(r => r.body).ToList();
 
+    /// <summary>Each request to path with the bearer token it was signed with (null when it had none).</summary>
+    public List<(string body, string token)> SignedBodies(string path) => _requests.Where(r => r.path == path).Select(r => (r.body, r.token)).ToList();
+
     public List<string> Paths() => _requests.Select(r => r.path).ToList();
 
-    /// <summary>A sign-in answer with a token the SDK accepts (a JWT whose exp is an hour out).</summary>
-    public static string AuthSuccessBody(string token = null, string secret = "replay-secret")
+    /// <summary>A sign-in answer with a token the SDK accepts (a JWT whose exp is an hour out). userId names the session's user, as lib-backend does when the sign-in had one.</summary>
+    public static string AuthSuccessBody(string token = null, string secret = "replay-secret", string userId = null)
     {
         token ??= JwtWithExp(DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
-        return "{\"token\":\"" + token + "\",\"secret\":\"" + secret + "\",\"userData\":{},\"appId\":\"12345678-1234-1234-1234-123456789012\",\"modules\":[]}";
+        return "{\"token\":\"" + token + "\",\"secret\":\"" + secret + "\",\"userData\":{},\"appId\":\"12345678-1234-1234-1234-123456789012\",\"modules\":[]"
+            + (userId != null ? ",\"userId\":\"" + userId + "\"" : "") + "}";
     }
 
     public static string JwtWithExp(long exp)
@@ -86,7 +90,9 @@ public sealed class LocalRestServer : IDisposable
         using (var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8))
             body = reader.ReadToEnd();
         string path = context.Request.Url.AbsolutePath;
-        _requests.Enqueue((path, body));
+        string authorization = context.Request.Headers["Authorization"];
+        string token = authorization != null && authorization.StartsWith("Bearer ", StringComparison.Ordinal) ? authorization.Substring("Bearer ".Length) : null;
+        _requests.Enqueue((path, body, token));
         _released.Wait(TimeSpan.FromSeconds(10));
         var answer = Respond?.Invoke(path, body) ?? new Answer(StatusCode);
         try

@@ -51,7 +51,7 @@ public class SessionReplayerTests
 
     /// <summary>Records a sealed session, as an earlier launch would have.</summary>
     private void Sealed(string sessionId, bool signedInOnline = true, string loginType = null, string loginValue = null,
-        string appKey = "app-1", string orgKey = "org-1", params string[] events)
+        string appKey = "app-1", string orgKey = "org-1", Dictionary<string, string> userData = null, params string[] events)
     {
         _queue.SaveSignIn(new SavedSignIn
         {
@@ -59,6 +59,7 @@ public class SessionReplayerTests
             signedInOnline = signedInOnline,
             loginType = loginType,
             loginValue = loginValue,
+            userData = userData,
             appKey = appKey,
             orgKey = orgKey,
             instanceKey = ""
@@ -85,8 +86,41 @@ public class SessionReplayerTests
         }
     }
 
-    private static AuthTransportResult Token(string token) =>
-        new AuthTransportResult(true, "{\"token\":\"" + token + "\",\"secret\":\"secret-" + token + "\",\"appId\":\"a\"}", false, 200);
+    private static AuthTransportResult Token(string token, string userId = null, string userDataJson = null) =>
+        new AuthTransportResult(true, "{\"token\":\"" + token + "\",\"secret\":\"secret-" + token + "\",\"appId\":\"a\""
+            + (userId != null ? ",\"userId\":\"" + userId + "\"" : "")
+            + (userDataJson != null ? ",\"userData\":" + userDataJson : "") + "}", false, 200);
+
+    /// <summary>Records a sealed session with storage writes only, from a launch that never signed in online.</summary>
+    private void SealedWithStorage(string sessionId, string email, params QueuedRecord[] storage)
+    {
+        _queue.SaveSignIn(new SavedSignIn
+        {
+            payload = new AuthPayload { sessionId = sessionId, deviceId = "device-1", buildType = "production" },
+            signedInOnline = false,
+            loginType = email != null ? "email" : null,
+            loginValue = email,
+            appKey = "app-1",
+            orgKey = "org-1",
+            instanceKey = ""
+        });
+        foreach (var record in storage) _queue.Add(sessionId, record);
+        _now = _now.AddMinutes(1);
+        _queue.SealLive();
+    }
+
+    private static QueuedRecord Storage(string name, string scope) =>
+        new QueuedRecord(QueuedKind.Storage, new StoragePayload
+        {
+            timestamp = "2026-10-29T12:00:00.000Z",
+            keepPolicy = "keepLatest",
+            name = name,
+            scope = scope,
+            data = new List<Dictionary<string, string>> { new Dictionary<string, string> { ["level"] = "3" } },
+            recordId = Guid.NewGuid().ToString()
+        });
+
+    private static string NameOf(QueuedRecord record) => ((StoragePayload)record.Payload).name;
 
     private static AuthTransportResult Status(long status, string body = "{\"detail\":\"no\"}", int retryAfter = 0) =>
         new AuthTransportResult(false, body, status == 401 || status == 403, status, false, retryAfter);
@@ -166,6 +200,280 @@ public class SessionReplayerTests
         Assert.AreEqual("sam@example.com", mechanism["prompt"]);
     }
 
+    // lib-backend takes only the answer from an email or text sign-in, so the user data the app set offline follows it
+    // as a custom sign-in, as the live session's SetUserData re-auth would have sent it.
+    [Test]
+    public void AnOfflineEmailSignIn_SendsTheAppsUserDataAfterItsAnswer()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["id"] = "learner-7", ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam", userDataJson: "{\"email\":\"sam@example.com\",\"id\":\"sam@example.com\"}"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-learner-7"));
+
+        Run();
+
+        Assert.AreEqual(2, _host.SignIns.Count);
+        Assert.AreEqual("email", _host.SignIns[0].authMechanism["type"]);
+        var sync = _host.SignIns[1].authMechanism;
+        Assert.AreEqual("custom", sync["type"]);
+        Assert.AreEqual("user", sync["inputSource"]);
+        Assert.AreEqual("sam@example.com", sync["email"]);
+        Assert.AreEqual("learner-7", sync["id"], "The app's id wins over the one the backend made from the answer.");
+        Assert.AreEqual("B", sync["cohort"]);
+        Assert.IsFalse(sync.ContainsKey("prompt"));
+        Assert.AreEqual("offline", _host.SignIns[1].sessionId);
+        Assert.AreEqual(AppToken, _host.SignIns[1].appToken);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t2", upload.token, "The last sign-in's token, since each one replaces the one before.");
+        Assert.IsTrue(upload.hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void AnOfflineTextSignIn_SendsTheAppsUserDataWithItsAnswer()
+    {
+        // No userData in the answer: the org doesn't keep PII, or the backend left it out.
+        Sealed("offline", signedInOnline: false, loginType: "text", loginValue: "Sam",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2"));
+
+        Run();
+
+        Assert.AreEqual(2, _host.SignIns.Count);
+        var sync = _host.SignIns[1].authMechanism;
+        Assert.AreEqual("custom", sync["type"]);
+        Assert.AreEqual("Sam", sync["text"], "The answer, as the live session's user data holds it.");
+        Assert.AreEqual("B", sync["cohort"]);
+        Assert.AreEqual("Sam", sync["id"], "Without an id, lib-backend would drop the user the answer named.");
+        Assert.AreEqual("t2", _host.Uploads.Single().token);
+    }
+
+    [Test]
+    public void WithoutUserDataBack_AnEmailAnswersUserData_KeepsTheUserTheBackendNamed()
+    {
+        // lib-backend names an email sign-in's user from the email lowercased; a custom sign-in uses its id as sent.
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "Sam@Example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-sam"));
+
+        Run();
+
+        var sync = _host.SignIns[1].authMechanism;
+        Assert.AreEqual("sam@example.com", sync["id"]);
+        Assert.AreEqual("Sam@Example.com", sync["email"], "The answer as typed, as the live session's user data holds it.");
+    }
+
+    [Test]
+    public void AnIdTheAppSet_InAnyCase_IsNotReplacedByTheAnswer()
+    {
+        var signIn = new SavedSignIn { loginType = "email", loginValue = "sam@example.com", userData = new Dictionary<string, string> { ["ID"] = "learner-7" } };
+
+        var sync = SessionReplayer.UserDataMechanism(signIn, null);
+
+        Assert.AreEqual("learner-7", sync["ID"]);
+        Assert.IsFalse(sync.ContainsKey("id"), "lib-backend reads ID as id.");
+    }
+
+    [Test]
+    public void AnOfflineSignIn_WhoseUserDataTheBackendAlreadyHas_SignsInOnce()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["email"] = "sam@example.com" });
+        _host.SignInResults.Enqueue(Token("t1", userDataJson: "{\"email\":\"sam@example.com\",\"id\":\"sam@example.com\"}"));
+
+        Run();
+
+        Assert.AreEqual(1, _host.SignIns.Count);
+        Assert.AreEqual("t1", _host.Uploads.Single().token);
+    }
+
+    [Test]
+    public void RefusedUserData_StillUploadsTheSessionUnderItsSignIn()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam"));
+        _host.SignInResults.Enqueue(Status(422));
+
+        Run();
+
+        Assert.AreEqual(2, _host.SignIns.Count);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t1", upload.token, "The records aren't held back over the user data.");
+        Assert.IsTrue(upload.hasUser, "The answer named the user.");
+        Assert.AreEqual(0, _queue.PendingSessions);
+        Assert.IsEmpty(_dropped);
+    }
+
+    [Test]
+    public void UserDataThatCantBeSentYet_KeepsTheSessionForTheNextTry()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(new AuthTransportResult(false, null, false, 0, networkError: true));
+
+        Run();
+
+        Assert.IsEmpty(_host.Uploads, "Uploading without it would leave the session without its user data for good.");
+        Assert.AreEqual(1, _queue.PendingSessions);
+
+        _replayer.ResumeNow();
+        _host.SignInResults.Enqueue(Token("t2"));
+        _host.SignInResults.Enqueue(Token("t3"));
+        Run();
+
+        Assert.AreEqual("custom", _host.SignIns.Last().authMechanism["type"]);
+        Assert.AreEqual("t3", _host.Uploads.Single().token);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void UserDataRateLimited_WaitsThenSignsInAgain_AnswerAndAll()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(429, retryAfter: 9));
+        _host.SignInResults.Enqueue(Token("t2"));
+        _host.SignInResults.Enqueue(Token("t3"));
+
+        Run();
+
+        CollectionAssert.AreEqual(new[] { SessionReplayer.MinSecondsBetweenSignIns, 9f, SessionReplayer.MinSecondsBetweenSignIns }, _host.Waits,
+            "Retry-After, and the spacing before each user-data sign-in that comes straight after its answer.");
+        CollectionAssert.AreEqual(new[] { "email", "custom", "email", "custom" }, _host.SignIns.Select(p => p.authMechanism["type"]));
+        Assert.AreEqual("t3", _host.Uploads.Single().token);
+    }
+
+    [Test]
+    public void UserDataTheBackendFailsOn_KeepsTheSessionForTheNextTry()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(503));
+
+        Run();
+
+        Assert.IsEmpty(_host.Uploads);
+        Assert.AreEqual(1, _queue.PendingSessions);
+        Assert.AreEqual(0, _queue.SealedSessions().Single().Summary.failedReplays, "A server error isn't a refusal.");
+        Assert.IsFalse(_replayer.ShouldRun(_host.Now + 1));
+    }
+
+    [Test]
+    public void UserDataSignInFindingTheInstanceRevoked_RevokesThePairing()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(401, "{\"message\":\"Invalid app instance token\"}"));
+        _host.Revoked = r => r.StatusCode == 401;
+
+        Run();
+
+        Assert.IsTrue(_host.RevokeCalled);
+        Assert.IsEmpty(_host.Uploads);
+    }
+
+    [Test]
+    public void AnExpiredReplayToken_SignsInAgainWithTheAnswerAndTheUserData()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" }, events: new[] { "e1", "e2" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2"));
+        _host.SignInResults.Enqueue(Token("t3"));
+        _host.SignInResults.Enqueue(Token("t4"));
+        _host.UploadResults.Enqueue(new ChunkResult(ChunkOutcome.Unauthorized));
+
+        Run();
+
+        CollectionAssert.AreEqual(new[] { "email", "custom", "email", "custom" }, _host.SignIns.Select(p => p.authMechanism["type"]));
+        CollectionAssert.AreEqual(new[] { "t2", "t4" }, _host.Uploads.Select(u => u.token));
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void ACancelWhileTheAnswerIsOut_SendsNoUserData()
+    {
+        Sealed("offline", signedInOnline: false, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2"));
+        _host.OnSignIn = _ => _replayer.Cancel(); // ClearQueuedData or ClearPairing
+
+        Run();
+
+        Assert.AreEqual(1, _host.SignIns.Count);
+        Assert.IsEmpty(_host.Uploads);
+    }
+
+    // A session that signed in online whose user data never reached the backend (SetUserData's re-auth failed offline,
+    // or the session ended before it answered). INS-527 keeps its user on a device-only sign-in.
+    [Test]
+    public void ADeviceOnlySignInThatKeepsTheUser_SendsTheUserDataTheBackendDoesntHave()
+    {
+        Sealed("online", signedInOnline: true, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["email"] = "sam@example.com", ["id"] = "learner-7", ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam", userDataJson: "{\"email\":\"sam@example.com\",\"id\":\"sam@example.com\"}"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-learner-7"));
+
+        Run();
+
+        Assert.AreEqual(2, _host.SignIns.Count);
+        Assert.IsNull(_host.SignIns[0].authMechanism);
+        var sync = _host.SignIns[1].authMechanism;
+        Assert.AreEqual("custom", sync["type"]);
+        Assert.AreEqual("learner-7", sync["id"]);
+        Assert.AreEqual("B", sync["cohort"]);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t2", upload.token);
+        Assert.IsTrue(upload.hasUser);
+    }
+
+    [Test]
+    public void ADeviceOnlySignInThatKeepsTheUser_WithTheUserDataAlreadyThere_SignsInOnce()
+    {
+        Sealed("online", signedInOnline: true, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["email"] = "sam@example.com", ["id"] = "learner-7" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-learner-7", userDataJson: "{\"email\":\"sam@example.com\",\"id\":\"learner-7\"}"));
+
+        Run();
+
+        Assert.AreEqual(1, _host.SignIns.Count);
+        Assert.AreEqual("t1", _host.Uploads.Single().token);
+    }
+
+    [Test]
+    public void ADeviceOnlySignInThatKeepsTheUser_WithoutUserDataBack_SignsInOnce()
+    {
+        // The org keeps no PII: the backend can't store user data, and a custom sign-in could only change the user.
+        Sealed("online", signedInOnline: true, userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam"));
+
+        Run();
+
+        Assert.AreEqual(1, _host.SignIns.Count);
+        Assert.IsTrue(_host.Uploads.Single().hasUser);
+    }
+
+    [Test]
+    public void ASessionWithUserDataButNoAnswer_SendsItInOneSignIn()
+    {
+        Sealed("offline", signedInOnline: false, userData: new Dictionary<string, string> { ["id"] = "learner-7" });
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-learner-7"));
+
+        Run();
+
+        var mechanism = _host.SignIns.Single().authMechanism;
+        Assert.AreEqual("custom", mechanism["type"]);
+        Assert.AreEqual("learner-7", mechanism["id"]);
+    }
+
     [Test]
     public void ADeviceOnlyAnswerWithoutAToken_TriesAgainWithTheSavedAnswer()
     {
@@ -182,6 +490,93 @@ public class SessionReplayerTests
         Assert.AreEqual(0, _queue.PendingSessions);
     }
 
+    [Test]
+    public void ASignInThatKeepsNoUser_SignsInAgainWithTheSavedUser()
+    {
+        // The user data set before the session signed in never reached the backend (the session ended first).
+        Sealed("online", signedInOnline: true, loginType: "text", loginValue: "Sam");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-sam"));
+
+        Run();
+
+        Assert.AreEqual(2, _host.SignIns.Count);
+        Assert.IsNull(_host.SignIns[0].authMechanism);
+        Assert.AreEqual("Sam", _host.SignIns[1].authMechanism["prompt"]);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t2", upload.token);
+        Assert.IsTrue(upload.hasUser);
+    }
+
+    [Test]
+    public void ASignInThatKeepsNoUser_ThenTheSavedAnswer_SendsTheAppsUserDataOnce()
+    {
+        Sealed("online", signedInOnline: true, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["id"] = "learner-7", ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-sam", userDataJson: "{\"email\":\"sam@example.com\",\"id\":\"sam@example.com\"}"));
+        _host.SignInResults.Enqueue(Token("t3", userId: "user-learner-7"));
+
+        Run();
+
+        Assert.AreEqual(3, _host.SignIns.Count);
+        Assert.IsNull(_host.SignIns[0].authMechanism);
+        Assert.AreEqual("email", _host.SignIns[1].authMechanism["type"]);
+        var userData = _host.SignIns.Where(p => p.authMechanism?["type"] == "custom").ToList();
+        Assert.AreEqual(1, userData.Count, "The user data goes once, after the answer.");
+        Assert.AreEqual("learner-7", userData[0].authMechanism["id"]);
+        Assert.AreEqual("B", userData[0].authMechanism["cohort"]);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t3", upload.token, "The last sign-in's token.");
+        Assert.IsTrue(upload.hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void ASignInThatKeepsNoUser_ThenTheSavedAnswer_WhoseUserDataIsRefused_GoesUnderTheAnswer()
+    {
+        Sealed("online", signedInOnline: true, loginType: "email", loginValue: "sam@example.com",
+            userData: new Dictionary<string, string> { ["cohort"] = "B" });
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2", userId: "user-sam"));
+        _host.SignInResults.Enqueue(Status(422));
+
+        Run();
+
+        Assert.AreEqual(3, _host.SignIns.Count);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t2", upload.token, "Not the token from before the answer, which the answer replaced.");
+        Assert.IsTrue(upload.hasUser);
+    }
+
+    [Test]
+    public void IfTheBackendRefusesTheSavedUser_TheSessionGoesWithoutOne()
+    {
+        Sealed("online", signedInOnline: true, loginType: "text", loginValue: "Sam");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(422));
+
+        Run();
+
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual("t1", upload.token);
+        Assert.IsFalse(upload.hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void IfTheSignInWithTheSavedUserFailsForNow_TheSessionWaits()
+    {
+        Sealed("online", signedInOnline: true, loginType: "text", loginValue: "Sam");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Status(503));
+
+        Run();
+
+        Assert.IsEmpty(_host.Uploads, "Tried again later instead of sent without its user.");
+        Assert.AreEqual(1, _queue.PendingSessions);
+    }
+
     // ── Answers ──────────────────────────────────────────────
 
     [Test]
@@ -195,6 +590,26 @@ public class SessionReplayerTests
 
         CollectionAssert.AreEqual(new[] { 17f }, _host.Waits);
         Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void SignIns_AreSpacedOut_SoTheLiveSignInHasRoom()
+    {
+        Sealed("s1");
+        Sealed("s2");
+        Sealed("s3");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2"));
+        _host.SignInResults.Enqueue(Token("t3"));
+        // The second session's upload takes longer than the spacing, so the third sign-in needn't wait.
+        _host.OnSignIn = p => { if (p.sessionId == "s2") _host.Now += 5; };
+
+        Run();
+
+        Assert.AreEqual(3, _host.SignIns.Count);
+        Assert.AreEqual(0, _queue.PendingSessions);
+        CollectionAssert.AreEqual(new[] { SessionReplayer.MinSecondsBetweenSignIns }, _host.Waits,
+            "Only the sign-in that came straight after another waited.");
     }
 
     [Test]
@@ -374,6 +789,71 @@ public class SessionReplayerTests
         Assert.AreEqual(1, _queue.PendingSessions, "Kept for the next run.");
     }
 
+    // ── Storage ──────────────────────────────────────────────
+
+    [Test]
+    public void StorageWrittenBeforeTheSignIn_UploadsUnderTheUserTheReplayNames()
+    {
+        SealedWithStorage("s1", "sam@example.com", Storage("progress", "user"), Storage("calibration", "device"));
+        _host.SignInResults.Enqueue(Token("t1", userId: "user-sam"));
+
+        Run();
+
+        Assert.AreEqual("sam@example.com", _host.SignIns.Single().authMechanism["prompt"]);
+        var upload = _host.Uploads.Single();
+        Assert.AreEqual(RecordStream.Storage, upload.chunk.Stream);
+        CollectionAssert.AreEqual(new[] { "progress", "calibration" }, upload.chunk.Records.Select(NameOf));
+        Assert.AreEqual("t1", upload.token);
+        Assert.IsTrue(upload.hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void AReplayThatSignsInWithoutAUser_SaysSo_AndTheSessionIsStillDone()
+    {
+        SealedWithStorage("s1", null, Storage("progress", "user"), Storage("calibration", "device"));
+        _host.SignInResults.Enqueue(Token("t1"));
+
+        Run();
+
+        Assert.IsFalse(_host.Uploads.Single().hasUser);
+        Assert.AreEqual(0, _queue.PendingSessions, "Not kept for another launch.");
+    }
+
+    [Test]
+    public void ASignInWithAnEmptyUserId_HasNoUser()
+    {
+        SealedWithStorage("s1", null, Storage("progress", "user"));
+        _host.SignInResults.Enqueue(Token("t1", userId: ""));
+
+        Run();
+
+        Assert.IsFalse(_host.Uploads.Single().hasUser);
+    }
+
+    [Test]
+    public void WithoutAUser_UserStorageIsLeftOut_AndEverythingElseSends()
+    {
+        var records = new List<QueuedRecord> { Storage("progress", "user"), Storage("calibration", "device"), Storage("score", "user") };
+
+        var sendable = AbxrTransportRest.Sendable(RecordStream.Storage, records, hasUser: false, out var noUser);
+
+        CollectionAssert.AreEqual(new[] { "calibration" }, sendable.Select(NameOf));
+        CollectionAssert.AreEqual(new[] { "progress", "score" }, noUser.Select(NameOf));
+    }
+
+    [Test]
+    public void WithAUser_OrForRecords_EverythingSends()
+    {
+        var storage = new List<QueuedRecord> { Storage("progress", "user"), Storage("calibration", "device") };
+        var events = new List<QueuedRecord> { new QueuedRecord(QueuedKind.Event, new EventPayload { name = "e", recordId = "r" }) };
+
+        Assert.AreSame(storage, AbxrTransportRest.Sendable(RecordStream.Storage, storage, hasUser: true, out var noUser));
+        Assert.IsNull(noUser);
+        Assert.AreSame(events, AbxrTransportRest.Sendable(RecordStream.Data, events, hasUser: false, out noUser));
+        Assert.IsNull(noUser);
+    }
+
     [Test]
     public void BuildPayload_MapsProductionCustomToProduction()
     {
@@ -388,7 +868,7 @@ public class SessionReplayerTests
         public readonly Queue<AuthTransportResult> SignInResults = new Queue<AuthTransportResult>();
         public readonly Queue<ChunkResult> UploadResults = new Queue<ChunkResult>();
         public readonly List<AuthPayload> SignIns = new List<AuthPayload>();
-        public readonly List<(RecordChunk chunk, string token)> Uploads = new List<(RecordChunk, string)>();
+        public readonly List<(RecordChunk chunk, string token, bool hasUser)> Uploads = new List<(RecordChunk, string, bool)>();
         public readonly List<float> Waits = new List<float>();
         public string Busy;
         public bool RevokeCalled;
@@ -405,9 +885,9 @@ public class SessionReplayerTests
             yield break;
         }
 
-        public IEnumerator Upload(RecordChunk chunk, string token, string secret, Action<ChunkResult> done)
+        public IEnumerator Upload(RecordChunk chunk, string token, string secret, bool hasUser, Action<ChunkResult> done)
         {
-            Uploads.Add((chunk, token));
+            Uploads.Add((chunk, token, hasUser));
             done(UploadResults.Count > 0 ? UploadResults.Dequeue() : new ChunkResult(ChunkOutcome.Done));
             yield break;
         }
@@ -417,11 +897,12 @@ public class SessionReplayerTests
         public bool IsRevokedInstance(AuthTransportResult result) => Revoked(result);
         public void RevokePairing() => RevokeCalled = true;
         public int ChunkSize(RecordStream stream) => 10;
-        public float Now => 1000f;
+        public float Now { get; set; } = 1000f;
 
         public IEnumerator Wait(float seconds)
         {
             Waits.Add(seconds);
+            Now += seconds;
             yield break;
         }
 

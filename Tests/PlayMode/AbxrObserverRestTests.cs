@@ -310,14 +310,26 @@ public class AbxrObserverRestTests : AbxrPlayModeTestBase
     // ── Storage ───────────────────────────────────────────────────────────
 
     [Test]
-    public void Storage_BeforeAuth_ReportsNotAuthenticated()
+    public void Storage_WithNoSignInUnderWay_ReportsNotAuthenticated()
     {
+        // Storage written while a sign-in is under way is kept (OfflineQueueTests); with none, nobody it could belong to is known.
         Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.Device);
 
         var record = Single("progress");
         Assert.AreEqual(AbxrObserver.RecordKind.Storage, record.Kind);
         Assert.AreEqual("StorageSetEntry", record.Method);
         Assert.AreEqual(AbxrObserver.DropReason.NotAuthenticated, record.DropReason);
+    }
+
+    [Test]
+    public void UserStorage_AfterEndSession_BeforeTheNextSignIn_ReportsNotAuthenticated()
+    {
+        SimulateAuth();
+        Abxr.EndSession();
+
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+
+        Assert.AreEqual(AbxrObserver.DropReason.NotAuthenticated, Single("progress").DropReason, "Not kept for whoever signs in next.");
     }
 
     [Test]
@@ -329,6 +341,16 @@ public class AbxrObserverRestTests : AbxrPlayModeTestBase
         var record = Single("state");
         Assert.AreEqual("StorageSetDefaultEntry", record.Method);
         Assert.AreEqual(AbxrObserver.DropReason.NoUser, record.DropReason);
+    }
+
+    [Test]
+    public void UserStorage_WithAnEmptyUserId_ReportsNoUser()
+    {
+        // A handed-over session with no user carries an empty UserId.
+        SimulateAuth(BuildTestAuthResponse(userId: ""));
+        Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+
+        Assert.AreEqual(AbxrObserver.DropReason.NoUser, Single("progress").DropReason);
     }
 
     [UnityTest]
