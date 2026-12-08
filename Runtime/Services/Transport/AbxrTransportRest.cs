@@ -608,10 +608,10 @@ namespace AbxrLib.Runtime.Services.Transport
         private bool LiveSessionHasUser => AuthResponse.HasUser(_authService.ResponseData);
 
         /// <summary>
-        /// The live session has no user yet, but a sign-in is out that may give it one: the user data set before it signed
-        /// in (SetUserData's sign-in, right after AuthSucceeded), or a token refresh. Storage waits for its answer.
+        /// The live session has no user yet, but a sign-in is out (or starting) that may give it one: the user data set before
+        /// it signed in (SetUserData's sign-in, right after AuthSucceeded), or a token refresh. Storage waits for its answer.
         /// </summary>
-        private bool UserMayStillBeNamed(bool hasUser) => !hasUser && _authService.IsAuthenticationAttemptActive;
+        private bool UserMayStillBeNamed(bool hasUser) => !hasUser && _authService.UserMayStillBeNamed;
 
         private void Acknowledge(RecordChunk chunk)
         {

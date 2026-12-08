@@ -739,6 +739,50 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator UserStorage_WrittenAsTheSessionSignsIn_WaitsForTheUserSync()
+    {
+        // As above, but written once signed in without a user: in the OnAuthCompleted(true) handler, just before the sync
+        // of the user data set offline starts, and while that sync is out.
+        CachePolicy("none");
+        _server.Respond = (path, body) =>
+        {
+            if (path == AuthPath && !_offline && body.Contains("\"custom\"") && body.Contains("sam"))
+            {
+                System.Threading.Thread.Sleep(3000); // the sync's answer is slow
+                return new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(userId: "user-sam"));
+            }
+            return Answer(path, body);
+        };
+        Action<bool, string> writeOnSignIn = (success, _) =>
+        {
+            if (success) Abxr.StorageSetEntry("handler", new Dictionary<string, string> { ["step"] = "1" }, Abxr.StorageScope.User);
+        };
+        Abxr.OnAuthCompleted += writeOnSignIn;
+        try
+        {
+            LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Device authentication failed")));
+            _offline = true;
+            Abxr.StartAuthentication();
+            yield return WaitFor(() => _reports.Count > 0, 10f);
+
+            Abxr.SetUserId("sam");
+            _offline = false;
+            yield return WaitFor(() => AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, 15f);
+            Assert.IsFalse(AuthResponse.HasUser(AbxrSubsystem.Instance.AuthServiceForTesting.ResponseData), "Signed in without a user.");
+            Abxr.StorageSetEntry("progress", new Dictionary<string, string> { ["level"] = "3" }, Abxr.StorageScope.User);
+            Assert.AreEqual(2, Queue.PendingLive(RecordStream.Storage), "Both kept with the session, not dropped as NoUser.");
+            AbxrSubsystem.Instance.RestTransportForTesting.ForceSend(); // while the sync is still out
+            yield return WaitFor(() => Queue.PendingLive(RecordStream.Storage) == 0, 10f);
+        }
+        finally { Abxr.OnAuthCompleted -= writeOnSignIn; }
+
+        Assert.AreEqual(0, Queue.PendingLive(RecordStream.Storage));
+        var userStorage = _server.Bodies(StoragePath).Where(b => b.Contains("\"scope\":\"user\"")).ToList();
+        Assert.IsTrue(userStorage.Any(b => b.Contains("\"step\":\"1\"")), "The handler's write was sent once the sync named the user.");
+        Assert.IsTrue(userStorage.Any(b => b.Contains("\"level\":\"3\"")), "The write made during the sync was sent once it named the user.");
+    }
+
+    [UnityTest]
     public IEnumerator UserStorage_WrittenBeforeASignInWithoutAUser_IsDropped_InsteadOfHoldingUpTheSession()
     {
         var sent = new List<AbxrObserver.SendResult>();

@@ -80,6 +80,13 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _stopping;
         private bool _attemptActive;
         internal bool IsAuthenticationAttemptActive => _attemptActive;
+        /// <summary>Set while AuthSucceeded raises OnAuthCompleted(true), when it syncs user data right after.</summary>
+        private bool _userDataSyncStarting;
+        /// <summary>
+        /// A sign-in is out, or about to start, that may name the session's user: an attempt, SetUserData's sync, the sync of
+        /// user data set before the session signed in, or a token refresh. User-scope storage waits for its answer.
+        /// </summary>
+        internal bool UserMayStillBeNamed => _attemptActive || _userDataSyncStarting;
         /// <summary>Bumped when the session is cleared (EndSession, StartNewSession). An auth coroutine remembers the value it started
         /// under and, once it changes, stops without applying its result or reporting, since that session no longer exists.</summary>
         private int _sessionGeneration;
@@ -1464,19 +1471,27 @@ namespace AbxrLib.Runtime.Services.Auth
             SaveSignIn();
             var offlineUserData = _offlineUserData;
             _offlineUserData = null;
-            if (_offlineSignInReported)
+            bool syncUserData = ssoUserDataChanged || offlineUserData != null;
+            // User-scope storage the app writes in its OnAuthCompleted(true) handler waits for the sync below, which may name
+            // the user.
+            _userDataSyncStarting = syncUserData;
+            try
             {
-                // The app heard OnAuthCompleted(true) when the person signed in offline.
-                _offlineSignInReported = false;
-                _offlineSignInSkipped = false;
-                OnSucceededAfterOfflineSignIn?.Invoke();
+                if (_offlineSignInReported)
+                {
+                    // The app heard OnAuthCompleted(true) when the person signed in offline.
+                    _offlineSignInReported = false;
+                    _offlineSignInSkipped = false;
+                    OnSucceededAfterOfflineSignIn?.Invoke();
+                }
+                else
+                    OnSucceeded?.Invoke();
             }
-            else
-                OnSucceeded?.Invoke();
+            finally { _userDataSyncStarting = false; }
             Logcat.Info("Authenticated successfully");
             // Push merged MDM SSO claims, and user data set while offline, to the API via the same transport as SetUserData
             // (custom re-auth); completion is OnUserDataSyncCompleted only.
-            if (ssoUserDataChanged || offlineUserData != null)
+            if (syncUserData)
                 SetUserData(null, offlineUserData);
         }
 
