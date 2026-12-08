@@ -241,6 +241,8 @@ namespace AbxrLib.Runtime.Services.Auth
         private Dictionary<string, string> _offlineUserData;
         /// <summary>The session's device authentication hasn't finished: its first request is out, or it's retrying offline.</summary>
         private bool _deviceAuthPending;
+        /// <summary>StartNewSession scheduled this session's sign-in for a later frame, while pairing resolves.</summary>
+        private bool _signInScheduled;
 
         /// <summary>The App Token a pairing redeem proves the build with. Empty in legacy (app id) mode, which can't pair.</summary>
         internal string AppTokenForPairing => _runtimeAuth.useAppTokens ? _runtimeAuth.appToken ?? "" : "";
@@ -250,6 +252,7 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="clearStateFirst">If true (default), clears auth state before running. If false, caller has already cleared and set session (e.g. StartNewSession).</param>
         public void Authenticate(bool clearStateFirst = true)
         {
+            _signInScheduled = false;
             if (_stopping || _attemptActive) return;
             if (_credentialsRejectedByApi)
             {
@@ -1581,6 +1584,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _offlineSignInSkipped = false;
             _offlineUserData = null;
             _deviceAuthPending = false;
+            _signInScheduled = false;
             _deviceAuthDeferredByHandoff = false;
             _handoffSessionJson = null;
             _handoffSessionId = null;
@@ -1616,6 +1620,12 @@ namespace AbxrLib.Runtime.Services.Auth
             ClearAuthenticationState();
             _payload.sessionId = Guid.NewGuid().ToString();
         }
+
+        /// <summary>
+        /// StartNewSession waits a frame or more before Authenticate while pairing resolves. SetUserData in between keeps
+        /// what it's given, as it does once device auth is out, instead of refusing it for a session not signed in yet.
+        /// </summary>
+        internal void MarkSignInScheduled() => _signInScheduled = true;
         
         /// <summary>
         /// Takes the authentication handoff from external launcher apps and returns its session JSON, or null when there is none.
@@ -1875,10 +1885,10 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="additionalUserData">Optional key-value pairs to merge with existing UserData (overwrites existing keys). May be empty to clear all userData.</param>
         public void SetUserData(string id = null, Dictionary<string, string> additionalUserData = null)
         {
-            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending))
+            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending || _signInScheduled))
             {
-                // Signed in offline, or device auth is still out or retrying offline (an app with no login records anyway):
-                // keep it with the session (a replay sends it) and sync it once the session signs in.
+                // Signed in offline, or device auth is still out, retrying offline (an app with no login records anyway) or
+                // scheduled by StartNewSession: keep it with the session (a replay sends it) and sync it once it signs in.
                 _offlineUserData ??= new Dictionary<string, string>();
                 if (!string.IsNullOrEmpty(id)) _offlineUserData["id"] = id;
                 if (additionalUserData != null)

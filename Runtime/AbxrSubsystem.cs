@@ -996,7 +996,10 @@ internal void StartNewSession()
 			// The first attempt of a launch decides identity, so it waits like auto-start does: for the ArborXR client,
 			// and for the first frame. Otherwise a login that calls StartNewSession early settles a managed headset as Unpaired.
 			if (_pairingService.State == Abxr.PairingState.Resolving)
+			{
+				_authService.MarkSignInScheduled();
 				StartCoroutine(AuthStartAfterTransportSelectionCoroutine(0f, clearStateFirst: false));
+			}
 			else
 				_authService.Authenticate(clearStateFirst: false);
 		}

@@ -164,6 +164,21 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         CollectionAssert.AreEqual(new[] { (false, "No organization identity") }, _reports);
     }
 
+    [UnityTest]
+    public IEnumerator SetUserData_RightAfterStartNewSession_WhileResolving_IsSyncedOnceSignedIn()
+    {
+        var transport = Start(pairedAs: InstanceId, Authorized);
+
+        Abxr.StartNewSession();
+        Assert.AreEqual(Abxr.PairingState.Resolving, Pairing.State, "The sign-in waits for a later frame.");
+        Abxr.SetUserData("sam");
+        yield return WaitFor(() => transport.AuthCalls >= 2, 5f);
+
+        Assert.AreEqual(2, transport.AuthCalls, "Device auth, then the sync of the user data set before it.");
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("sam", transport.LastPayload.authMechanism?["id"], "Kept, instead of refused as not authenticated.");
+    }
+
     // ── Paired bootstrap ──────────────────────────────────────────
 
     [UnityTest]
