@@ -54,12 +54,36 @@ namespace AbxrLib.Runtime.UI
 
 #if UNITY_ANDROID && !UNITY_EDITOR
 #if PICO_SDK_3_4_OR_NEWER
-            AbxrUi.RegisterQrScanner(ObjectAttacher.Attach<QRCodeReaderPico>("QRCodeReaderPico"));
+            // One APK can carry the PICO SDK and still run on a Quest. There's one scanner slot and each reader only
+            // offers scanning on its own headsets, so pick the reader by who made this one.
+            if (IsMetaHeadset())
+                AbxrUi.RegisterQrScanner(ObjectAttacher.Attach<QRCodeReaderMeta>("QRCodeReaderMeta"));
+            else
+                AbxrUi.RegisterQrScanner(ObjectAttacher.Attach<QRCodeReaderPico>("QRCodeReaderPico"));
 #else
             AbxrUi.RegisterQrScanner(ObjectAttacher.Attach<QRCodeReaderMeta>("QRCodeReaderMeta"));
 #endif
 #endif
         }
+
+#if UNITY_ANDROID && !UNITY_EDITOR && PICO_SDK_3_4_OR_NEWER
+        // Quests report "Oculus" as ro.product.manufacturer. This runs before the SDK starts, so a failed lookup falls
+        // back to the PICO reader instead of stopping start-up.
+        private static bool IsMetaHeadset()
+        {
+            try
+            {
+                string manufacturer = DeviceModel.manufacturer;
+                return string.Equals(manufacturer, "Oculus", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(manufacturer, "Meta", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex)
+            {
+                Logcat.Warning("Couldn't read the headset manufacturer, so the PICO QR reader is used: " + ex.Message);
+                return false;
+            }
+        }
+#endif
     }
 
     /// <summary>Adapts the shipped keyboard and PIN pad, whose API is static, to the interface core calls.</summary>
