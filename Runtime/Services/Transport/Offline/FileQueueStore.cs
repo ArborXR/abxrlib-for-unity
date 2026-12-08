@@ -11,7 +11,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     /// <summary>
     /// The durable queue's store on every platform with a disk (offline RFC D13): per session a summary file plus three
     /// append-only JSON-lines files under one folder. Positions are byte offsets, so a line's position is the offset just
-    /// past it. A last line with no newline (torn by a kill) isn't read.
+    /// past it. A last line with no newline (torn by a kill) isn't read. Replacing a summary keeps the one before as a
+    /// backup (s-key.json.bak), since a power cut can leave a summary write that wasn't forced to the device empty.
     /// </summary>
     internal sealed class FileQueueStore : IQueueStore
     {
@@ -21,6 +22,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// </summary>
         internal const long MaxReadBytes = 1024 * 1024;
         private const string SummaryPrefix = "s-";
+        private const string BackupSuffix = ".bak";
 
         private readonly string _root;
 
@@ -46,16 +48,41 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 }
                 result.Add((key, json));
             }
+            // A summary lost mid-replace with only its backup left: listed with an empty summary, so Load uses the backup.
+            foreach (var path in Directory.GetFiles(_root, SummaryPrefix + "*.json" + BackupSuffix))
+            {
+                string key = KeyOf(path);
+                if (!File.Exists(SummaryPath(key))) result.Add((key, ""));
+            }
             return result;
+        }
+
+        public string ReadBackupSummary(string key)
+        {
+            try
+            {
+                string path = BackupPath(key);
+                return File.Exists(path) ? File.ReadAllText(path) : null;
+            }
+            catch (Exception ex)
+            {
+                Logcat.Warning($"Couldn't read an offline session's backup summary: {ex.Message}");
+                return null;
+            }
         }
 
         public void DeleteOrphans()
         {
             foreach (var path in Directory.GetFiles(_root, SummaryPrefix + "*.jsonl"))
             {
-                string name = Path.GetFileName(path);
-                string key = name.Substring(SummaryPrefix.Length, name.IndexOf('.') - SummaryPrefix.Length);
-                if (!File.Exists(SummaryPath(key))) TryDelete(path);
+                string key = KeyOf(path);
+                if (!File.Exists(SummaryPath(key)) && !File.Exists(BackupPath(key))) TryDelete(path);
+            }
+            // A backup with no summary and no records has nothing left to recover.
+            foreach (var path in Directory.GetFiles(_root, SummaryPrefix + "*.json" + BackupSuffix))
+            {
+                string key = KeyOf(path);
+                if (!File.Exists(SummaryPath(key)) && Directory.GetFiles(_root, SummaryPrefix + key + ".*.jsonl").Length == 0) TryDelete(path);
             }
         }
 
@@ -94,11 +121,12 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         public long WriteSummary(string key, string json, bool durable)
         {
             string path = SummaryPath(key);
+            string backup = BackupPath(key);
             string tmp = path + ".tmp";
             try
             {
                 Directory.CreateDirectory(_root);
-                long before = FileLength(path);
+                long before = FileLength(path) + FileLength(backup);
                 // A sealed summary goes to the device before the rename, so a power cut can't leave it empty.
                 using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write))
                 {
@@ -106,15 +134,25 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     stream.Write(bytes, 0, bytes.Length);
                     if (durable) stream.Flush(true);
                 }
-                if (!File.Exists(path)) File.Move(tmp, path);
+                if (FileLength(path) == 0)
+                {
+                    // Missing, or left empty by a power cut: no use as a backup, so the one already kept stays.
+                    if (File.Exists(path)) File.Delete(path);
+                    File.Move(tmp, path);
+                }
                 else
                 {
-                    // A summary that can't be replaced stays stale, and a stale count can make Load delete the session, so
-                    // any failure falls back to delete and move.
-                    try { File.Replace(tmp, path, null); }
-                    catch (Exception) { File.Delete(path); File.Move(tmp, path); }
+                    // The summary being replaced becomes the backup. A summary that can't be replaced stays stale, and a
+                    // stale count can make Load delete the session, so any failure falls back to two moves.
+                    try { File.Replace(tmp, path, backup); }
+                    catch (Exception)
+                    {
+                        if (File.Exists(backup)) File.Delete(backup);
+                        File.Move(path, backup);
+                        File.Move(tmp, path);
+                    }
                 }
-                return FileLength(path) - before;
+                return FileLength(path) + FileLength(backup) - before;
             }
             catch
             {
@@ -144,19 +182,30 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         {
             long freed = 0;
             foreach (QueueFile f in Enum.GetValues(typeof(QueueFile))) freed += DeleteStream(key, f);
-            string summary = SummaryPath(key);
-            freed += FileLength(summary);
-            TryDelete(summary);
+            foreach (var path in new[] { SummaryPath(key), BackupPath(key) })
+            {
+                freed += FileLength(path);
+                TryDelete(path);
+            }
             return freed;
         }
 
         public long StreamSize(string key, QueueFile file) => FileLength(FilePath(key, file));
 
-        public long SummarySize(string key) => FileLength(SummaryPath(key));
+        public long SummarySize(string key) => FileLength(SummaryPath(key)) + FileLength(BackupPath(key));
 
         // ── Files ────────────────────────────────────────────────
 
         private string SummaryPath(string key) => Path.Combine(_root, SummaryPrefix + key + ".json");
+
+        private string BackupPath(string key) => SummaryPath(key) + BackupSuffix;
+
+        /// <summary>The session key in any of its file names (s-key.json, s-key.records.jsonl, ...). Keys hold no dots.</summary>
+        private static string KeyOf(string path)
+        {
+            string name = Path.GetFileName(path);
+            return name.Substring(SummaryPrefix.Length, name.IndexOf('.') - SummaryPrefix.Length);
+        }
 
         private string FilePath(string key, QueueFile f) =>
             Path.Combine(_root, SummaryPrefix + key + "." + f.ToString().ToLowerInvariant() + ".jsonl");

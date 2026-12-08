@@ -422,6 +422,85 @@ public class DurableRecordQueueTests
         Assert.IsEmpty(_dropped);
     }
 
+    private string SummaryFile() => Directory.GetFiles(_root, "s-*.json").Single();
+
+    [TestCase("", TestName = "Load_FallsBackToTheBackupSummary_WhenAPowerCutLeftTheSummaryEmpty")]
+    [TestCase("{\"sessionId\":", TestName = "Load_FallsBackToTheBackupSummary_WhenTheSummaryIsTorn")]
+    [TestCase(null, TestName = "Load_FallsBackToTheBackupSummary_WhenOnlyTheBackupIsLeft")]
+    public void Load_FallsBackToTheBackupSummary(string lostSummary)
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        foreach (var n in new[] { "a", "b", "c" }) q.Add("s", Event(n));
+        q.SealLive();
+        q.Ack(q.Peek(q.SealedSessions().Single(), RecordStream.Data, 1)); // a is sent, and the sealed summary becomes the backup
+        string summary = SummaryFile();
+        Assert.IsTrue(File.Exists(summary + ".bak"), "The summary it replaced is kept.");
+        if (lostSummary == null) File.Delete(summary);
+        else File.WriteAllText(summary, lostSummary);
+
+        var reloaded = NewQueue();
+
+        var recovered = reloaded.SealedSessions().Single();
+        Assert.AreEqual("s", recovered.SessionId);
+        CollectionAssert.AreEqual(new[] { "a", "b", "c" }, DrainData(reloaded, recovered, 10),
+            "The backup is from before a was answered for, so a goes again; the backend drops the duplicate.");
+        Assert.IsEmpty(_dropped);
+        Assert.IsEmpty(Directory.GetFiles(_root), "Once sent, the session goes with its backup.");
+    }
+
+    [Test]
+    public void Load_ABackupPointingPastTheEndOfItsFile_SendsTheWholeFile()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        foreach (var n in new[] { "a", "b" }) q.Add("s", Event(n));
+        q.SealLive();
+        string summary = SummaryFile();
+        // A backup from before the stream was emptied: its offset belongs to contents that are gone.
+        string stale = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(summary), "(\"records\":\\{\"acked\":)\\d+", "${1}1000000");
+        StringAssert.Contains("1000000", stale);
+        File.WriteAllText(summary + ".bak", stale);
+        File.WriteAllText(summary, "");
+
+        var reloaded = NewQueue();
+
+        CollectionAssert.AreEqual(new[] { "a", "b" }, DrainData(reloaded, reloaded.SealedSessions().Single(), 10));
+    }
+
+    [Test]
+    public void Load_DropsASessionWhoseSummaryAndBackupDontParse()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        q.Add("s", Event("a"));
+        q.SealLive();
+        string summary = SummaryFile();
+        File.WriteAllText(summary, "");
+        File.WriteAllText(summary + ".bak", "");
+
+        Assert.AreEqual(0, NewQueue().PendingSessions);
+        Assert.IsEmpty(Directory.GetFiles(_root), "Nothing could sign its records in.");
+    }
+
+    [Test]
+    public void DeleteOrphans_RemovesABackupWithNothingLeftToRecover()
+    {
+        Directory.CreateDirectory(_root);
+        string gone = Path.Combine(_root, "s-gone.json.bak");
+        string kept = Path.Combine(_root, "s-kept.json.bak");
+        string keptRecords = Path.Combine(_root, "s-kept.records.jsonl");
+        File.WriteAllText(gone, "{}");
+        File.WriteAllText(kept, "{}");
+        File.WriteAllText(keptRecords, DurableRecordQueue.ToLine(Event("a")) + "\n");
+
+        new FileQueueStore(_root).DeleteOrphans();
+
+        Assert.IsFalse(File.Exists(gone), "No summary and no records.");
+        Assert.IsTrue(File.Exists(kept), "Its records can still be signed in from it.");
+        Assert.IsTrue(File.Exists(keptRecords));
+    }
+
     [Test]
     public void Load_DeletesRecordFilesWithNoSummary()
     {
@@ -855,6 +934,8 @@ internal sealed class FaultyQueueStore : IQueueStore
 
     public List<(string key, string json)> ReadSummaries() =>
         FailSummaryReads ? _files.ReadSummaries().Select(s => (s.key, (string)null)).ToList() : _files.ReadSummaries();
+
+    public string ReadBackupSummary(string key) => _files.ReadBackupSummary(key);
 
     public void DeleteOrphans()
     {

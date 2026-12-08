@@ -165,8 +165,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         /// <summary>
         /// Reads every summary. A session left unsealed (the app was killed) is sealed now, and its counts are taken from
-        /// the records actually stored. A summary of a newer format is left alone; an older one is migrated. Records with no
-        /// readable summary are deleted, since nothing could sign them in. Then retention and the disk budget are enforced.
+        /// the records actually stored. A summary of a newer format is left alone; an older one is migrated. A summary that
+        /// doesn't parse (a power cut left it empty) gives way to its backup, and records with neither are deleted, since
+        /// nothing could sign them in. Then retention and the disk budget are enforced.
         /// </summary>
         internal void Load()
         {
@@ -182,23 +183,28 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     if (json == null) continue;
                     try
                     {
-                        SessionSummary summary = null;
-                        try
+                        // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
+                        var summary = ParseSummary(json, out bool newer);
+                        if (newer) continue;
+                        bool fromBackup = false;
+                        if (summary == null)
                         {
-                            var version = JObject.Parse(json).Value<int?>("formatVersion") ?? 0;
-                            // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
-                            if (version > SessionSummary.CurrentFormat) continue;
-                            summary = JsonConvert.DeserializeObject<SessionSummary>(json);
-                        }
-                        catch (Exception ex) { Logcat.Warning($"Dropped an unreadable offline session summary: {ex.Message}"); }
-
-                        if (summary == null || string.IsNullOrEmpty(summary.sessionId))
-                        {
-                            _store.DeleteSession(key);
-                            continue;
+                            // Routine summary writes aren't forced to the device, so a power cut can leave one empty. The
+                            // summary before it is older: records it doesn't count as sent go again, and the backend drops
+                            // the duplicates.
+                            summary = ParseSummary(_store.ReadBackupSummary(key), out newer);
+                            if (newer) continue;
+                            if (summary == null)
+                            {
+                                Logcat.Warning("Dropped an offline session whose summary couldn't be read.");
+                                _store.DeleteSession(key);
+                                continue;
+                            }
+                            fromBackup = true;
+                            Logcat.Warning($"Offline session {summary.sessionId}'s summary couldn't be read, so its backup was used. Records it doesn't count as sent go again.");
                         }
                         summary.fileKey = key;
-                        var session = new StoredSession { Summary = summary };
+                        var session = new StoredSession { Summary = summary, SummaryDirty = fromBackup };
                         if (summary.formatVersion < SessionSummary.CurrentFormat)
                         {
                             summary.formatVersion = SessionSummary.CurrentFormat;
@@ -214,6 +220,13 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                         foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
                         {
                             var state = summary.State(f);
+                            // A backup from before the stream was emptied can point past the end of its file. Nothing in
+                            // the file counts as sent then, rather than records written since.
+                            if (fromBackup && state.acked > _store.StreamSize(key, f))
+                            {
+                                state.acked = 0;
+                                state.ackedCount = 0;
+                            }
                             int count = state.ackedCount + _store.CountAfter(key, f, state.acked);
                             if (count != state.count) { state.count = count; session.SummaryDirty = true; }
                         }
@@ -222,6 +235,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                             bytes += _store.StreamSize(key, f);
                         _sessions.Add(session);
                         _diskBytes += bytes;
+                        // Forced to the device, so the backup isn't the only copy again.
+                        if (fromBackup) WriteSummaryIfDirty(session, durable: true);
                     }
                     catch (Exception ex)
                     {
@@ -242,6 +257,25 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             foreach (var s in _sessions.ToList()) DropIfNeverSignedIn(s);
             EnforceRetention();
             EnforceBudget();
+        }
+
+        /// <summary>A summary from its JSON, or null when it doesn't parse or names no session. newer: a newer SDK wrote it.</summary>
+        private static SessionSummary ParseSummary(string json, out bool newer)
+        {
+            newer = false;
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                var version = JObject.Parse(json).Value<int?>("formatVersion") ?? 0;
+                if (version > SessionSummary.CurrentFormat) { newer = true; return null; }
+                var summary = JsonConvert.DeserializeObject<SessionSummary>(json);
+                return string.IsNullOrEmpty(summary?.sessionId) ? null : summary;
+            }
+            catch (Exception ex)
+            {
+                Logcat.Debug($"An offline session summary didn't parse: {ex.Message}");
+                return null;
+            }
         }
 
         /// <summary>Drops sessions older than the retention period (offline RFC D3), as Dropped(Retention).</summary>

@@ -15,11 +15,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
     {
         /// <summary>
         /// Every stored session's key and summary JSON, after the store's own recovery from a write the app was killed in.
-        /// The JSON is null when the summary couldn't be read.
+        /// The JSON is null when the summary couldn't be read, and empty when only its backup is left.
         /// </summary>
         List<(string key, string json)> ReadSummaries();
 
-        /// <summary>Deletes records that belong to no stored session.</summary>
+        /// <summary>The summary a session had before its last summary write, or null when there's none or it can't be read.</summary>
+        string ReadBackupSummary(string key);
+
+        /// <summary>Deletes records and backups that belong to no stored session.</summary>
         void DeleteOrphans();
 
         /// <summary>Complete records stored in a stream after a position.</summary>
@@ -34,7 +37,10 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>Up to max records after a position, each with its own position, oldest first.</summary>
         List<(string line, long position)> Read(string key, QueueFile file, long after, int max);
 
-        /// <summary>Writes a session's summary. durable forces it to the device first (sealing, compaction). Returns the change in bytes stored.</summary>
+        /// <summary>
+        /// Writes a session's summary, keeping the one it replaces as the backup. durable forces it to the device first
+        /// (sealing, compaction). Returns the change in bytes stored.
+        /// </summary>
         long WriteSummary(string key, string json, bool durable);
 
         /// <summary>Empties a stream the backend has answered for in full (live compaction). Returns the bytes freed; throws when it couldn't.</summary>
@@ -43,13 +49,13 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>Deletes one stream of a session (the disk budget drops telemetry first). Returns the bytes freed.</summary>
         long DeleteStream(string key, QueueFile file);
 
-        /// <summary>Deletes a session and its records. Returns the bytes freed.</summary>
+        /// <summary>Deletes a session, its records and its backup summary. Returns the bytes freed.</summary>
         long DeleteSession(string key);
 
         /// <summary>Bytes a stream holds.</summary>
         long StreamSize(string key, QueueFile file);
 
-        /// <summary>Bytes a session's summary holds.</summary>
+        /// <summary>Bytes a session's summary and its backup hold.</summary>
         long SummarySize(string key);
     }
 }
