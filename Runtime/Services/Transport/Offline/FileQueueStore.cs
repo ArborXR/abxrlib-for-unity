@@ -222,6 +222,24 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         public long SummarySize(string key) => FileLength(SummaryPath(key)) + FileLength(BackupPath(key));
 
+        public long SessionSize(string key)
+        {
+            long bytes = SummarySize(key);
+            if (Directory.Exists(_root))
+                foreach (var path in Directory.GetFiles(_root, SummaryPrefix + key + ".*" + StreamExtension)) bytes += FileLength(path);
+            return bytes;
+        }
+
+        public DateTime? SummaryWrittenAt(string key)
+        {
+            try
+            {
+                string path = SummaryPath(key);
+                return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : (DateTime?)null;
+            }
+            catch (Exception) { return null; }
+        }
+
         // ── Files ────────────────────────────────────────────────
 
         private string SummaryPath(string key) => Path.Combine(_root, SummaryPrefix + key + ".json");

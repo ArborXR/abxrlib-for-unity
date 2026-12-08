@@ -182,11 +182,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             _diskBytes = 0;
             try
             {
+                var retentionCutoff = _utcNow().AddDays(-Math.Max(1, _retentionDays()));
                 foreach (var (key, json) in _store.ReadSummaries())
                 {
-                    // The file couldn't be read this launch (another process holds it, an I/O error). That says nothing
-                    // about its contents, so the session waits for a later launch instead of being deleted.
-                    if (json == null) continue;
+                    if (json == null)
+                    {
+                        SkipUnreadable(key, retentionCutoff);
+                        continue;
+                    }
                     try
                     {
                         // A newer SDK wrote it (a downgrade): leave it for that SDK, and don't count it here.
@@ -297,6 +300,29 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             {
                 Logcat.Debug($"An offline session summary didn't parse: {ex.Message}");
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// A session whose summary couldn't be read this launch (another process holds it, an I/O error). That says nothing
+        /// about its contents, so it waits for a later launch instead of being deleted, and its files count toward the disk
+        /// budget meanwhile. Once its summary was last written before the retention period, it's deleted unread: a summary
+        /// that can never be read would otherwise hold its share of the budget for good.
+        /// </summary>
+        private void SkipUnreadable(string key, DateTime retentionCutoff)
+        {
+            try
+            {
+                if (_store.SummaryWrittenAt(key) is DateTime writtenAt && writtenAt < retentionCutoff)
+                {
+                    Logcat.Warning("Deleted an offline session whose summary couldn't be read: it's older than the retention period.");
+                    _store.DeleteSession(key);
+                }
+                else _diskBytes += _store.SessionSize(key);
+            }
+            catch (Exception ex)
+            {
+                Logcat.Debug($"Couldn't size an offline session whose summary couldn't be read: {ex.Message}");
             }
         }
 

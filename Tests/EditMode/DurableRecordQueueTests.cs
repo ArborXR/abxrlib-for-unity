@@ -422,7 +422,53 @@ public class DurableRecordQueueTests
         Assert.IsEmpty(_dropped);
     }
 
+    [Test]
+    public void Load_ASessionWhoseSummaryCantBeRead_StillCountsTowardTheBudget()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        for (int i = 0; i < 20; i++) q.Add("s", Event("e" + i));
+        q.SealLive();
+        long onDisk = Directory.GetFiles(_root).Sum(f => new FileInfo(f).Length);
+
+        _budget = onDisk + 64; // room for one more small record, not twenty
+        var locked = NewQueue(new FaultyQueueStore(_root) { FailSummaryReads = true });
+        Assert.AreEqual(onDisk, locked.DiskBytesForTesting);
+        locked.SaveSignIn(SignIn("live"));
+        int accepted = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            if (locked.Add("live", Event("n" + i))) accepted++;
+            locked.Flush();
+        }
+
+        Assert.Less(accepted, 20, "The unread session's files fill the budget, so new records are refused.");
+        Assert.IsTrue(File.Exists(SummaryFile("s")), "Nothing it can't read is deleted to make room.");
+    }
+
+    [Test]
+    public void Load_DeletesASessionWhoseSummaryCantBeRead_OnceItsOlderThanTheRetentionPeriod()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(SignIn("s"));
+        q.Add("s", Event("a"));
+        q.SealLive();
+        string summary = SummaryFile();
+
+        File.SetLastWriteTimeUtc(summary, _now.AddDays(-_retentionDays).AddHours(1));
+        NewQueue(new FaultyQueueStore(_root) { FailSummaryReads = true });
+        Assert.IsTrue(File.Exists(summary), "Still inside the retention period.");
+
+        File.SetLastWriteTimeUtc(summary, _now.AddDays(-_retentionDays).AddHours(-1));
+        var locked = NewQueue(new FaultyQueueStore(_root) { FailSummaryReads = true });
+        Assert.IsEmpty(Directory.GetFiles(_root), "Its summary, backup and records are deleted unread.");
+        Assert.AreEqual(0, locked.DiskBytesForTesting);
+    }
+
     private string SummaryFile() => Directory.GetFiles(_root, "s-*.json").Single();
+
+    private string SummaryFile(string sessionId) =>
+        Directory.GetFiles(_root, "s-*.json").Single(f => File.ReadAllText(f).Contains("\"sessionId\":\"" + sessionId + "\""));
 
     [TestCase("", TestName = "Load_FallsBackToTheBackupSummary_WhenAPowerCutLeftTheSummaryEmpty")]
     [TestCase("{\"sessionId\":", TestName = "Load_FallsBackToTheBackupSummary_WhenTheSummaryIsTorn")]
@@ -1079,4 +1125,8 @@ internal sealed class FaultyQueueStore : IQueueStore
     public long StreamSize(string key, QueueFile file, int generation) => _files.StreamSize(key, file, generation);
 
     public long SummarySize(string key) => _files.SummarySize(key);
+
+    public long SessionSize(string key) => _files.SessionSize(key);
+
+    public DateTime? SummaryWrittenAt(string key) => _files.SummaryWrittenAt(key);
 }

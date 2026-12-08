@@ -65,6 +65,12 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         /// <summary>Bytes a session's summary and its backup hold.</summary>
         long SummarySize(string key);
+
+        /// <summary>Bytes every file of a session holds (summary, backup and every stream generation), without reading them.</summary>
+        long SessionSize(string key);
+
+        /// <summary>When a session's summary was last written (UTC), or null when that can't be told.</summary>
+        DateTime? SummaryWrittenAt(string key);
     }
 }
 #endif
