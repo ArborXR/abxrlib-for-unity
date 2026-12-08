@@ -42,6 +42,11 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         internal const float RetryAfterOfflineSeconds = 60f;
         /// <summary>Tries a launch gives one session the backend fails on (5xx, timeout) before moving past it. Having no connection doesn't count.</summary>
         internal const int MaxFailedTriesPerLaunch = 3;
+        /// <summary>
+        /// The least time between two replayed sign-ins. lib-backend allows a device 60 sign-ins a minute, and replay runs
+        /// while the person may still be typing a PIN, so it leaves half of them for that sign-in.
+        /// </summary>
+        internal const float MinSecondsBetweenSignIns = 2f;
 
         private readonly DurableRecordQueue _queue;
         private readonly IReplayHost _host;
@@ -50,6 +55,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>Tries this launch that ended offline or with a server error, per session.</summary>
         private readonly Dictionary<string, int> _failedTries = new Dictionary<string, int>();
         private float _nextAttemptAt;
+        private float _lastSignInAt = float.NegativeInfinity;
         private int _runGeneration;
 
         internal SessionReplayer(DurableRecordQueue queue, IReplayHost host)
@@ -287,6 +293,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 bool withUser = !deviceOnlyFirst || attempt == 1;
                 if (withUser && userMechanism == null) break;
                 var payload = BuildPayload(signIn, credentials, withUser ? userMechanism : null);
+                yield return WaitForSignInSlot();
                 AuthTransportResult result = default;
                 yield return _host.SignIn(payload, r => result = r);
                 if (result.ServerDate.HasValue) AbxrAuthService.RecordServerDate(result.ServerDate.Value);
@@ -318,6 +325,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             done(withoutUser.HasValue && failure.Kind == SignInKind.Refused ? withoutUser.Value : failure);
         }
 
+        /// <summary>Waits until <see cref="MinSecondsBetweenSignIns"/> after the last replayed sign-in.</summary>
+        private IEnumerator WaitForSignInSlot()
+        {
+            float wait = _lastSignInAt + MinSecondsBetweenSignIns - _host.Now;
+            if (wait > 0) yield return _host.Wait(wait);
+            _lastSignInAt = _host.Now;
+        }
+
         /// <summary>
         /// Sends the user data the app set that the session's sign-in didn't carry: lib-backend takes only the answer from an
         /// email or text sign-in, and a device-only one sends none. It goes as a custom sign-in, as the live session's
@@ -328,6 +343,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         private IEnumerator SignInUserData(StoredSession session, AuthPayload credentials, Dictionary<string, string> userData,
             SignInOutcome answered, Action<SignInOutcome> done)
         {
+            yield return WaitForSignInSlot();
             AuthTransportResult result = default;
             yield return _host.SignIn(BuildPayload(session.SignIn, credentials, userData), r => result = r);
             if (result.ServerDate.HasValue) AbxrAuthService.RecordServerDate(result.ServerDate.Value);

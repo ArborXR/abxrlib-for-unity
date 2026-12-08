@@ -342,7 +342,8 @@ public class SessionReplayerTests
 
         Run();
 
-        CollectionAssert.AreEqual(new[] { 9f }, _host.Waits);
+        CollectionAssert.AreEqual(new[] { SessionReplayer.MinSecondsBetweenSignIns, 9f, SessionReplayer.MinSecondsBetweenSignIns }, _host.Waits,
+            "Retry-After, and the spacing before each user-data sign-in that comes straight after its answer.");
         CollectionAssert.AreEqual(new[] { "email", "custom", "email", "custom" }, _host.SignIns.Select(p => p.authMechanism["type"]));
         Assert.AreEqual("t3", _host.Uploads.Single().token);
     }
@@ -589,6 +590,26 @@ public class SessionReplayerTests
 
         CollectionAssert.AreEqual(new[] { 17f }, _host.Waits);
         Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void SignIns_AreSpacedOut_SoTheLiveSignInHasRoom()
+    {
+        Sealed("s1");
+        Sealed("s2");
+        Sealed("s3");
+        _host.SignInResults.Enqueue(Token("t1"));
+        _host.SignInResults.Enqueue(Token("t2"));
+        _host.SignInResults.Enqueue(Token("t3"));
+        // The second session's upload takes longer than the spacing, so the third sign-in needn't wait.
+        _host.OnSignIn = p => { if (p.sessionId == "s2") _host.Now += 5; };
+
+        Run();
+
+        Assert.AreEqual(3, _host.SignIns.Count);
+        Assert.AreEqual(0, _queue.PendingSessions);
+        CollectionAssert.AreEqual(new[] { SessionReplayer.MinSecondsBetweenSignIns }, _host.Waits,
+            "Only the sign-in that came straight after another waited.");
     }
 
     [Test]
@@ -876,11 +897,12 @@ public class SessionReplayerTests
         public bool IsRevokedInstance(AuthTransportResult result) => Revoked(result);
         public void RevokePairing() => RevokeCalled = true;
         public int ChunkSize(RecordStream stream) => 10;
-        public float Now => 1000f;
+        public float Now { get; set; } = 1000f;
 
         public IEnumerator Wait(float seconds)
         {
             Waits.Add(seconds);
+            Now += seconds;
             yield break;
         }
 
