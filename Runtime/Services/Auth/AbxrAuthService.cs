@@ -486,6 +486,10 @@ namespace AbxrLib.Runtime.Services.Auth
         private void SaveSignIn()
         {
             if (string.IsNullOrEmpty(_payload.sessionId)) return;
+            // A session a launcher handed over uploads under the launcher's token, and this app can't sign that session in
+            // again. With no sign-in saved, what it hasn't sent when it ends is dropped, as in 3.0, instead of replaying
+            // under this app's session ID as a session of its own.
+            if (_sessionUsedAuthHandoff) return;
             var transport = _getTransport?.Invoke();
             if (transport == null || transport.IsServiceTransport) return;
             bool hasLogin = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");

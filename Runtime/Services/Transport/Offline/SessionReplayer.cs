@@ -121,8 +121,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             var signIn = session.SignIn;
             if (signIn?.payload == null)
             {
-                // Records from a launch where nothing ever signed in (killed in its first frames, or auth never started).
-                Logcat.Info($"Dropped offline session {session.SessionId}: it never signed in, so it can't be signed in again.");
+                // Records from a launch where nothing ever signed in (killed in its first frames, or auth never started), or
+                // from a session a launcher handed over.
+                Logcat.Info($"Dropped offline session {session.SessionId}: {DurableRecordQueue.NoSignInOfItsOwn}");
                 _queue.Drop(session, AbxrObserver.DropReason.IdentityChanged);
                 keepGoing(true);
                 yield break;

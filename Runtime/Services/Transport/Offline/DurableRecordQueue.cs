@@ -163,6 +163,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>Raised when records are dropped without being sent: (session, record count, reason, observer ids of this run's records).</summary>
         internal Action<string, int, AbxrObserver.DropReason, List<long>> OnDropped;
 
+        /// <summary>Why a session with no saved sign-in is dropped, for the log.</summary>
+        internal const string NoSignInOfItsOwn = "it has no sign-in of its own (it never signed in, or a launcher handed it over), so it can't be signed in again.";
+
         public bool IsDurable => true;
 
         internal IQueueStore Store => _store;
@@ -483,12 +486,13 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         /// <summary>
         /// A session nothing signed in for (auth never started: unpaired with no prompt, or ended or killed first) can't
-        /// be signed in again, so it's dropped now rather than counted as waiting to upload. True when it was dropped.
+        /// be signed in again, and neither can one a launcher handed over, which saves no sign-in. So it's dropped now
+        /// rather than counted as waiting to upload. True when it was dropped.
         /// </summary>
         private bool DropIfNeverSignedIn(StoredSession session)
         {
             if (session.SignIn?.payload != null) return false;
-            Logcat.Info($"Dropped offline session {session.SessionId}: it never signed in, so it can't be signed in again.");
+            Logcat.Info($"Dropped offline session {session.SessionId}: {NoSignInOfItsOwn}");
             Drop(session, AbxrObserver.DropReason.IdentityChanged);
             return true;
         }

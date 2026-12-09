@@ -15,6 +15,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using AbxrLib.Runtime;
 using AbxrLib.Runtime.Core;
+using AbxrLib.Runtime.Services.Auth;
 using AbxrLib.Runtime.Services.Transport;
 using AbxrLib.Runtime.Services.Transport.Offline;
 using AbxrLib.Runtime.Types;
@@ -131,6 +132,44 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + endedSession + "\"")),
             "The ended session signs in again as itself.");
         Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("recorded offline")));
+    }
+
+    /// <summary>A launcher's session, as its auth_handoff carries it. The token never expires in a test's lifetime.</summary>
+    private const string HandoffJson =
+        "{\"Token\":\"eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.sig\",\"Secret\":\"handoff-secret\"," +
+        "\"AppId\":\"12345678-1234-1234-1234-123456789012\",\"SessionId\":\"launcher-session\"}";
+
+    [UnityTest]
+    public IEnumerator HandedOverSession_DropsWhatItDidNotSendWhenItEnds_AndReplaysNothingAfterARelaunch()
+    {
+        // Its records upload under the launcher's token. This app can't sign the launcher's session in again, and a replay
+        // under its own session ID would file them as a separate session.
+        UseOrgToken();
+        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
+        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson);
+        // As StartNewSession does for a handoff delivered while the app runs: the session has its ID before it adopts one.
+        auth.ClearSessionAndPrepareForNew();
+        auth.Authenticate(clearStateFirst: false);
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual((true, (string)null), _reports.Single());
+        Assert.IsTrue(auth.SessionUsedAuthHandoff(), "The launcher's session was adopted.");
+        string ownSessionId = auth.SessionId;
+        Assert.IsNotEmpty(ownSessionId);
+        _offline = true;
+        Abxr.Event("handed over", null, sendTelemetry: false);
+
+        Abxr.EndSession();
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Nothing is kept to replay.");
+
+        Relaunch();
+        int triedOffline = _server.Bodies(DataPath).Count; // the EndSession flush's refused attempt
+        _offline = false;
+        SimulateAuth(); // the live session's sign-in proves the connection
+        yield return WaitFor(() => _server.Bodies(AuthPath).Count > 0 || _server.Bodies(DataPath).Count > triedOffline, 3f);
+
+        Assert.IsFalse(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ownSessionId + "\"")), "No replay signs it in as a session of this app.");
+        Assert.IsFalse(_server.Bodies(DataPath).Skip(triedOffline).Any(b => b.Contains("handed over")));
     }
 
     [UnityTest]
