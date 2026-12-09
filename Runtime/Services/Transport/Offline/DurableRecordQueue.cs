@@ -248,14 +248,19 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                             session.SummaryDirty = true;
                         }
                         // The store is the truth: a kill between an append and its summary write leaves the count behind,
-                        // and a session whose count says it's done would be deleted with records still unsent.
+                        // and a session whose count says it's done would be deleted with records still unsent. Fewer
+                        // records than the summary counts means appends that never reached the device (a power cut).
+                        int lost = 0;
                         foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
                         {
                             var state = summary.State(f);
+                            int unsent = state.count - state.ackedCount;
+                            bool rewound = false;
                             var generations = _store.Generations(key, f);
                             int later = generations.FindIndex(g => g > state.generation);
                             if (!generations.Contains(state.generation) && later >= 0)
                             {
+                                rewound = true;
                                 // A summary from before the stream moved to a newer file (a backup, or a write a power cut
                                 // lost). The oldest newer file is the stream: one newer still can only be a copy that never
                                 // finished, since a copy's source is deleted only after a summary names the copy. Nothing in
@@ -269,15 +274,23 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                             {
                                 // A backup can point past the end of its file. Nothing in the file counts as sent then,
                                 // rather than records written since.
+                                rewound = true;
                                 state.acked = 0;
                                 state.ackedCount = 0;
                             }
                             // A file a compaction was killed in the middle of writing, or the one it was moving away from.
                             foreach (int g in generations)
                                 if (g != state.generation) _store.DeleteStream(key, f, g);
-                            int count = state.ackedCount + _store.CountAfter(key, f, state.generation, state.acked);
+                            int stored = _store.CountAfter(key, f, state.generation, state.acked);
+                            if (!rewound) lost += Math.Max(0, unsent - stored);
+                            int count = state.ackedCount + stored;
                             if (count != state.count) { state.count = count; session.SummaryDirty = true; }
                         }
+                        // Deleted below with nothing to send, or kept with what's left. Either way not without a trace.
+                        if (lost > 0 && session.Pending == 0)
+                            Logcat.Warning($"Dropped offline session {summary.sessionId}: the device lost the {lost} records it had written, most likely to a power cut before they reached storage.");
+                        else if (lost > 0)
+                            Logcat.Warning($"Offline session {summary.sessionId} lost {lost} of its records, most likely to a power cut before they reached storage. The rest upload as usual.");
                         long bytes = _store.SummarySize(key);
                         foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
                             bytes += _store.StreamSize(key, f, summary.State(f).generation);

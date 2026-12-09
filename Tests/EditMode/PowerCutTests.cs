@@ -1,6 +1,6 @@
 // Copyright (c) 2026 ArborXR. All rights reserved.
 // EditMode tests for the durable queue across a power cut (SDK-72, offline e2e pass P): appends forced to the device at
-// the seal, on pause and every SyncInterval.
+// the seal, on pause and every SyncInterval, and a relaunch that says what a cut took instead of dropping it silently.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -111,8 +111,26 @@ public class PowerCutTests
 
         store.CutPower();
 
+        LogAssert.Expect(LogType.Warning, new Regex("Offline session s lost 1 of its records"));
         var relaunched = NewQueue();
         CollectionAssert.AreEqual(new[] { "a", "t" }, Pending(relaunched, relaunched.SealedSessions().Single()));
+    }
+
+    [Test]
+    public void APowerCut_BeforeAnySync_DropsTheSession_WithAWarning()
+    {
+        var store = new PowerCutStore(_root);
+        var q = NewQueue(store);
+        q.SaveSignIn(SignIn("s"));
+        q.Add("s", Event("a"));
+        q.Add("s", Telemetry("t"));
+        q.Flush();
+
+        store.CutPower();
+
+        LogAssert.Expect(LogType.Warning, new Regex("Dropped offline session s: the device lost the 2 records it had written"));
+        var relaunched = NewQueue();
+        Assert.AreEqual(0, relaunched.PendingSessions);
     }
 
     [Test]
