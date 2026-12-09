@@ -282,6 +282,10 @@ namespace AbxrLib.Editor
             config.pruneSentItemsOlderThanHours = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(
                 "Prune Sent Items Older Than (hours)", "0 = Infinite, i.e. Never Prune"), config.pruneSentItemsOlderThanHours), 0, 8760);
             config.maximumCachedItems = Mathf.Clamp(EditorGUILayout.IntField("Maximum Cached Items", config.maximumCachedItems), 10, 10000);
+            config.offlineRetentionDays = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(
+                "Offline Retention Days", "Days a session recorded offline is kept on the device waiting to upload (1 to 90). Older sessions are deleted."), config.offlineRetentionDays), 1, 90);
+            config.offlineDiskBudgetMB = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(
+                "Offline Disk Budget MB", "Disk space the offline queue may use, in MB. Over it, the oldest telemetry is deleted first, then the oldest sessions."), config.offlineDiskBudgetMB), 5, 2048);
 
             const string AdvancedArborXRKey = "AbxrLib.ConfigInspector.AdvancedArborXRSettings";
             bool showAdvanced = EditorPrefs.GetBool(AdvancedArborXRKey, false);
@@ -412,6 +416,8 @@ namespace AbxrLib.Editor
                 config.pruneSentItemsOlderThanHours = defaultConfig.pruneSentItemsOlderThanHours;
                 config.maximumCachedItems = defaultConfig.maximumCachedItems;
                 config.retainLocalAfterSent = defaultConfig.retainLocalAfterSent;
+                config.offlineRetentionDays = defaultConfig.offlineRetentionDays;
+                config.offlineDiskBudgetMB = defaultConfig.offlineDiskBudgetMB;
                 config.maxDictionarySize = defaultConfig.maxDictionarySize;
 #pragma warning disable CS0618
                 config.enableArborInsightsClient = defaultConfig.enableArborInsightsClient;
