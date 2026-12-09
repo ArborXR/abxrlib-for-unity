@@ -62,7 +62,8 @@ namespace AbxrLib.Runtime.Services.Transport
         /// A chunk already sent still waits for its answer, up to requestTimeoutSeconds.
         /// </summary>
         private const float QuitFlushBudgetSeconds = 3f;
-        private static readonly WaitForSeconds WaitQuarterSecond = new WaitForSeconds(0.25f);
+        // One per coroutine: a WaitForSecondsRealtime keeps its deadline, so two coroutines sharing one cut each other's waits short.
+        private readonly WaitForSecondsRealtime TickWait = new WaitForSecondsRealtime(0.25f);
         private readonly WaitForSecondsRealtime WaitQuarterSecondRealtime = new WaitForSecondsRealtime(0.25f);
 
         private readonly AbxrAuthService _authService;
@@ -141,8 +142,8 @@ namespace AbxrLib.Runtime.Services.Transport
                 _replayer = new SessionReplayer(durable, new ReplayHost(this));
             }
 #endif
-            _nextDataSendAt = Time.time + Configuration.Instance.sendNextBatchWaitSeconds;
-            _nextStorageSendAt = Time.time + Configuration.Instance.sendNextBatchWaitSeconds;
+            _nextDataSendAt = Time.realtimeSinceStartup + Configuration.Instance.sendNextBatchWaitSeconds;
+            _nextStorageSendAt = Time.realtimeSinceStartup + Configuration.Instance.sendNextBatchWaitSeconds;
             _tickCoroutine = _runner.StartCoroutine(TickCoroutine());
             _flushCoroutine = _runner.StartCoroutine(FlushCoroutine());
         }
@@ -658,16 +659,17 @@ namespace AbxrLib.Runtime.Services.Transport
 
         // ── Sending ──────────────────────────────────────────────
 
+        // The tick and every send timer run on real time: a pause menu that sets Time.timeScale to 0 mustn't stop uploads.
         private IEnumerator TickCoroutine()
         {
             while (!_stopped)
             {
-                yield return WaitQuarterSecond;
+                yield return TickWait;
                 if (_stopped) yield break;
-                if (Time.time >= _nextDataSendAt)
+                if (Time.realtimeSinceStartup >= _nextDataSendAt)
                     yield return SendLive(RecordStream.Data);
                 if (_stopped) yield break;
-                if (Time.time >= _nextStorageSendAt)
+                if (Time.realtimeSinceStartup >= _nextStorageSendAt)
                     yield return SendLive(RecordStream.Storage);
                 if (_stopped) yield break;
                 MaybeStartReplay();
@@ -691,18 +693,18 @@ namespace AbxrLib.Runtime.Services.Transport
 
         private IEnumerator SendLive(RecordStream stream)
         {
-            if (Time.time < _rateLimitedUntil[(int)stream]) yield break;
+            if (Time.realtimeSinceStartup < _rateLimitedUntil[(int)stream]) yield break;
             bool storage = stream == RecordStream.Storage;
             float lastCall = storage ? _lastStorageCallTime : _lastDataCallTime;
-            if (Time.time - lastCall < Configuration.Instance.maxCallFrequencySeconds) yield break;
-            if (storage) _lastStorageCallTime = Time.time; else _lastDataCallTime = Time.time;
-            SetNextSend(stream, Time.time + Configuration.Instance.sendNextBatchWaitSeconds);
+            if (Time.realtimeSinceStartup - lastCall < Configuration.Instance.maxCallFrequencySeconds) yield break;
+            if (storage) _lastStorageCallTime = Time.realtimeSinceStartup; else _lastDataCallTime = Time.realtimeSinceStartup;
+            SetNextSend(stream, Time.realtimeSinceStartup + Configuration.Instance.sendNextBatchWaitSeconds);
             if (!TryGetLiveToken(out string token, out string secret)) yield break;
             bool hasUser = LiveSessionHasUser;
             if (storage && UserMayStillBeNamed(hasUser))
             {
                 // Sending now would drop user entries the answer may yet have a user for. Try again shortly.
-                SetNextSend(stream, Time.time + 1f);
+                SetNextSend(stream, Time.realtimeSinceStartup + 1f);
                 yield break;
             }
 
@@ -762,9 +764,9 @@ namespace AbxrLib.Runtime.Services.Transport
                     RaiseUploadStatus();
                     break;
                 case ChunkOutcome.RateLimited:
-                    _rateLimitedUntil[(int)stream] = Time.time + result.RetryAfterSeconds;
+                    _rateLimitedUntil[(int)stream] = Time.realtimeSinceStartup + result.RetryAfterSeconds;
                     _backingOff[(int)stream] = true;
-                    SetNextSend(stream, Time.time + result.RetryAfterSeconds);
+                    SetNextSend(stream, Time.realtimeSinceStartup + result.RetryAfterSeconds);
                     break;
                 case ChunkOutcome.Retry:
                 case ChunkOutcome.NoConnection:
@@ -777,11 +779,11 @@ namespace AbxrLib.Runtime.Services.Transport
                     // as records arrive. A 401 for a session that ended while its chunk was out says nothing about the
                     // live session's token.
                     _backingOff[(int)stream] = true;
-                    if (chunk.SessionId == _authService.SessionId && Time.time - _liveReSignAskedAt >= LiveReSignIntervalSeconds)
+                    if (chunk.SessionId == _authService.SessionId && Time.realtimeSinceStartup - _liveReSignAskedAt >= LiveReSignIntervalSeconds)
                     {
-                        _liveReSignAskedAt = Time.time;
+                        _liveReSignAskedAt = Time.realtimeSinceStartup;
                         _authService.RefreshSessionToken();
-                        SetNextSend(stream, Time.time + 2f);
+                        SetNextSend(stream, Time.realtimeSinceStartup + 2f);
                     }
                     break;
             }

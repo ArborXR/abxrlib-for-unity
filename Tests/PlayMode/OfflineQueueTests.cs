@@ -245,6 +245,32 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator LiveRecords_AreSent_WhileTimeScaleIsZero()
+    {
+        // SDK-101: the send loop waited on the game clock, which stops while a pause menu holds timeScale at 0.
+        ModifyConfig("sendNextBatchWaitSeconds", 1);
+        ModifyConfig("maxCallFrequencySeconds", 0.1f);
+        SimulateAuth();
+        float savedTimeScale = Time.timeScale;
+        Time.timeScale = 0f;
+        try
+        {
+            Abxr.Event("paused_1", null, sendTelemetry: false);
+            AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+            yield return WaitFor(() => _server.Bodies(DataPath).Any(b => b.Contains("\"paused_1\"")), 5f);
+            Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("\"paused_1\"")), "A send asked for at timeScale 0 goes out.");
+
+            Abxr.Event("paused_2", null, sendTelemetry: false);
+            yield return WaitFor(() => _server.Bodies(DataPath).Any(b => b.Contains("\"paused_2\"")), 5f);
+            Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("\"paused_2\"")), "The next batch goes out on its timer at timeScale 0.");
+        }
+        finally
+        {
+            Time.timeScale = savedTimeScale;
+        }
+    }
+
+    [UnityTest]
     public IEnumerator LiveUnauthorized_AsksForANewTokenOnce_AndWaitsInsteadOfResendingAsRecordsArrive()
     {
         ModifyConfig("dataEntriesPerSendAttempt", 1);
