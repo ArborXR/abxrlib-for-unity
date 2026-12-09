@@ -291,7 +291,7 @@ namespace AbxrLib.Editor
             if (showAdvanced)
             {
                 EditorGUI.indentLevel++;
-#pragma warning disable CS0618 // Obsolete, but still editable until 3.1 makes it a no-op.
+#pragma warning disable CS0618 // Obsolete, but still editable until a later release makes it a no-op (SDK-69).
                 config.enableArborInsightsClient = EditorGUILayout.Toggle(new GUIContent(
                     "Enable ArborInsightsClient", "When enabled, the app will use the ArborInsightsClient device APK for auth and data on Android when installed. When disabled, only REST/cloud is used."), config.enableArborInsightsClient);
 #pragma warning restore CS0618

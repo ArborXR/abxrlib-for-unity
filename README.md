@@ -107,7 +107,7 @@ The prompts take taps and clicks only through an `EventSystem`, and a new scene 
 >
 > 3.0 also adds passcode pairing, `AbxrObserver`, and the `AbxrUi` registry and its interfaces. The [3.0.0 release notes](https://github.com/ArborXR/abxrlib-for-unity/releases/tag/v3.0.0) list the rest, including behavior changes such as device authentication retrying instead of giving up.
 >
-> One deprecation: `enableArborInsightsClient` is now `[Obsolete]`. The Insights device service it turns on is being removed, and from 3.1 the setting does nothing. Leave it as it is; nothing changes in 3.0.
+> One deprecation: `enableArborInsightsClient` is now `[Obsolete]`. The Insights device service it turns on is being removed in a later release, after which the setting does nothing. Leave it as it is; it still works in 3.0 and 3.1.
 
 ---
 

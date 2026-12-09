@@ -246,7 +246,7 @@ namespace AbxrLib.Runtime
                 _arborMdmClient.Initialize();
                 _arborMdmClientInstalled = ArborMdmClient.IsClientPackageInstalled();
             }
-#pragma warning disable CS0618 // Obsolete, but still honored until 3.1 removes the service path.
+#pragma warning disable CS0618 // Obsolete, but still honored until a later release removes the service path (SDK-69).
             if (Configuration.Instance.enableArborInsightsClient)
                 _arborInsightsClient = new ArborInsightsClient();
 #pragma warning restore CS0618
@@ -278,7 +278,7 @@ namespace AbxrLib.Runtime
 
             _transportSelectionComplete = false;
 #if UNITY_ANDROID && !UNITY_EDITOR
-#pragma warning disable CS0618 // Obsolete, but still honored until 3.1 removes the service path.
+#pragma warning disable CS0618 // Obsolete, but still honored until a later release removes the service path (SDK-69).
             if (Configuration.Instance.enableArborInsightsClient && _arborInsightsClient != null)
 #pragma warning restore CS0618
                 _transportSelectionCoroutine = StartCoroutine(WaitForTransportSelectionCoroutine());
