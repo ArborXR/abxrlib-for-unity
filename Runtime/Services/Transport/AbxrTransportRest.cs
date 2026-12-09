@@ -779,10 +779,11 @@ namespace AbxrLib.Runtime.Services.Transport
                 case ChunkOutcome.Unauthorized:
                     // The token stopped working before re-auth polling replaced it. Ask auth for a new one at most once a
                     // minute, and otherwise wait sendNextBatchWaitSeconds (set when this send started) instead of resending
-                    // as records arrive. A 401 for a session that ended while its chunk was out says nothing about the
-                    // live session's token.
+                    // as records arrive. A 401 for a token that's no longer the live one (the session ended while its
+                    // chunk was out, or a refresh has landed since) says nothing about the live session's token. Compared
+                    // by token, not session ID: a session a launcher handed over at launch has no ID of its own.
                     _backingOff[(int)stream] = true;
-                    if (chunk.SessionId == _authService.SessionId && Time.realtimeSinceStartup - _liveReSignAskedAt >= LiveReSignIntervalSeconds)
+                    if (token == _authService.ResponseData?.Token && Time.realtimeSinceStartup - _liveReSignAskedAt >= LiveReSignIntervalSeconds)
                     {
                         _liveReSignAskedAt = Time.realtimeSinceStartup;
                         _authService.RefreshSessionToken();

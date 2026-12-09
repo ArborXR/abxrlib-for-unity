@@ -134,26 +134,41 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("recorded offline")));
     }
 
+    private const string HandoffToken = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.sig";
+
     /// <summary>A launcher's session, as its auth_handoff carries it. The token never expires in a test's lifetime.</summary>
     private const string HandoffJson =
-        "{\"Token\":\"eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.sig\",\"Secret\":\"handoff-secret\"," +
+        "{\"Token\":\"" + HandoffToken + "\",\"Secret\":\"handoff-secret\"," +
         "\"AppId\":\"12345678-1234-1234-1234-123456789012\",\"SessionId\":\"launcher-session\"}";
+
+    /// <summary>
+    /// Signs in with a launcher's session. whileRunning: the handoff arrives while the app runs, where StartNewSession gives
+    /// the session its ID before it adopts one; at launch the session has none.
+    /// </summary>
+    private IEnumerator AdoptHandoff(bool whileRunning)
+    {
+        UseOrgToken();
+        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
+        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson);
+        if (whileRunning)
+        {
+            auth.ClearSessionAndPrepareForNew();
+            auth.Authenticate(clearStateFirst: false);
+        }
+        else
+            Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual((true, (string)null), _reports.Single());
+        Assert.IsTrue(auth.SessionUsedAuthHandoff(), "The launcher's session was adopted.");
+    }
 
     [UnityTest]
     public IEnumerator HandedOverSession_DropsWhatItDidNotSendWhenItEnds_AndReplaysNothingAfterARelaunch()
     {
         // Its records upload under the launcher's token. This app can't sign the launcher's session in again, and a replay
         // under its own session ID would file them as a separate session.
-        UseOrgToken();
-        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
-        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson);
-        // As StartNewSession does for a handoff delivered while the app runs: the session has its ID before it adopts one.
-        auth.ClearSessionAndPrepareForNew();
-        auth.Authenticate(clearStateFirst: false);
-        yield return WaitFor(() => _reports.Count > 0, 5f);
-        Assert.AreEqual((true, (string)null), _reports.Single());
-        Assert.IsTrue(auth.SessionUsedAuthHandoff(), "The launcher's session was adopted.");
-        string ownSessionId = auth.SessionId;
+        yield return AdoptHandoff(whileRunning: true);
+        string ownSessionId = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
         Assert.IsNotEmpty(ownSessionId);
         _offline = true;
         Abxr.Event("handed over", null, sendTelemetry: false);
@@ -170,6 +185,87 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
 
         Assert.IsFalse(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ownSessionId + "\"")), "No replay signs it in as a session of this app.");
         Assert.IsFalse(_server.Bodies(DataPath).Skip(triedOffline).Any(b => b.Contains("handed over")));
+    }
+
+    [UnityTest]
+    public IEnumerator HandedOverSession_Unauthorized_SignsInAsThisApp_NotFromTheDeviceUnderItsOwnSessionId([Values(true, false)] bool whileRunning)
+    {
+        // This app can't renew the launcher's token. Signing the session ID it holds in from the device would start a
+        // session of its own with no user, so it signs in as itself, as when the launcher's token nears expiry.
+        ModifyConfig("maxCallFrequencySeconds", 0.1f);
+        _configBody = "{\"authMechanism\":{\"type\":\"email\",\"prompt\":\"Sign in\",\"domain\":\"\"}}";
+        int prompts = 0;
+        Abxr.OnInputRequested = (type, prompt, domain, error) =>
+        {
+            prompts++;
+            Abxr.OnInputSubmitted("sam@example.com");
+        };
+        yield return AdoptHandoff(whileRunning);
+        Assert.AreEqual(0, prompts, "The launcher's session needs no sign-in of this app's.");
+        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
+        string heldSessionId = auth.SessionId;
+        _authBody = LocalRestServer.AuthSuccessBody(userId: "user-1");
+        bool refused = false;
+        _server.Respond = (path, body) =>
+        {
+            if (path != DataPath || refused) return Answer(path, body);
+            refused = true;
+            return new LocalRestServer.Answer(401, "{\"detail\":\"Invalid token\"}");
+        };
+
+        Abxr.Event("before_401", null, sendTelemetry: false);
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+        yield return WaitFor(() => _reports.Count >= 2, 10f);
+
+        CollectionAssert.AreEqual(new[] { (true, (string)null), (true, (string)null) }, _reports, "The app's own sign-in reports like any other.");
+        Assert.IsFalse(auth.SessionUsedAuthHandoff(), "The session is this app's own now.");
+        Assert.AreEqual(1, prompts, "It asks for the sign-in the org's config requires.");
+        var signIns = _server.Bodies(AuthPath);
+        if (!string.IsNullOrEmpty(heldSessionId))
+            Assert.IsFalse(signIns.Any(b => b.Contains("\"sessionId\":\"" + heldSessionId + "\"")), "No sign-in from the device under the session ID it held.");
+        Assert.IsNotEmpty(auth.SessionId);
+        Assert.IsTrue(signIns.All(b => b.Contains("\"sessionId\":\"" + auth.SessionId + "\"")), "A new session of this app's own.");
+        Assert.IsTrue(signIns.Any(b => b.Contains("\"type\":\"email\"") && b.Contains("sam@example.com")));
+        Assert.AreEqual("user-1", auth.ResponseData.UserId?.ToString(), "The session has the user its own sign-in named.");
+
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+        yield return WaitFor(() => _server.SignedBodies(DataPath).Count(r => r.body.Contains("before_401")) >= 2, 5f);
+        var sent = _server.SignedBodies(DataPath).Where(r => r.body.Contains("before_401")).ToList();
+        Assert.AreEqual(2, sent.Count, "What the 401 refused goes up again.");
+        Assert.AreEqual(HandoffToken, sent[0].token);
+        Assert.AreNotEqual(HandoffToken, sent[1].token, "Under the token of this app's own session.");
+    }
+
+    [UnityTest]
+    public IEnumerator HandedOverSession_AfterItsOwnSetUserData_Unauthorized_RefreshesFromTheDeviceOnly()
+    {
+        // SetUserData signs this app in under its own session ID, so the token and the backend session are its own. There
+        // a sign-in from the device keeps the session's user, and signing in afresh would lose it.
+        ModifyConfig("maxCallFrequencySeconds", 0.1f);
+        yield return AdoptHandoff(whileRunning: true);
+        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
+        string ownSessionId = auth.SessionId;
+        _authBody = LocalRestServer.AuthSuccessBody(userId: "user-1");
+        Abxr.SetUserData("learner-7");
+        yield return WaitFor(() => auth.ResponseData?.Token != HandoffToken && !auth.IsAuthenticationAttemptActive, 5f);
+        Assert.AreNotEqual(HandoffToken, auth.ResponseData?.Token, "SetUserData's sign-in replaced the launcher's token.");
+        bool refused = false;
+        _server.Respond = (path, body) =>
+        {
+            if (path != DataPath || refused) return Answer(path, body);
+            refused = true;
+            return new LocalRestServer.Answer(401, "{\"detail\":\"Invalid token\"}");
+        };
+
+        Abxr.Event("after_set_user_data", null, sendTelemetry: false);
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+        yield return WaitFor(() => _server.Bodies(AuthPath).Count >= 2, 5f);
+
+        Assert.AreEqual(2, _server.Bodies(AuthPath).Count, "SetUserData's sign-in, then the refresh.");
+        string refresh = _server.Bodies(AuthPath)[1];
+        StringAssert.Contains("\"sessionId\":\"" + ownSessionId + "\"", refresh, "The same session signs in again.");
+        StringAssert.DoesNotContain("authMechanism", refresh, "No sign-in type, so lib-backend keeps the session's user.");
+        Assert.AreEqual(1, _reports.Count, "A refresh reports nothing to the app.");
     }
 
     [UnityTest]

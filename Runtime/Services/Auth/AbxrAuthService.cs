@@ -138,6 +138,8 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _attemptAdmittedByHandoff;
         /// <summary>The launcher's session id, for a session adopted from a handoff (<see cref="HandoffSessionId"/>).</summary>
         private string _handoffSessionId;
+        /// <summary>The token a handoff carried, to tell whether the session still runs on it (<see cref="TokenIsTheLaunchers"/>).</summary>
+        private string _handoffToken;
 
         /// <summary>
         /// True when this session came from an auth handoff, and while an attempt that read one settles identity. The
@@ -544,12 +546,27 @@ namespace AbxrLib.Runtime.Services.Auth
         }
 
         /// <summary>
+        /// True while a handed-over session still runs on the launcher's token. Once this app has signed in itself (SetUserData's
+        /// sign-in), the token and the backend session are its own.
+        /// </summary>
+        private bool TokenIsTheLaunchers =>
+            _sessionUsedAuthHandoff && !string.IsNullOrEmpty(_handoffToken) && ResponseData?.Token == _handoffToken;
+
+        /// <summary>
         /// The live token stopped working mid-session (a 401 on upload). Signs the same session in again from this device,
-        /// without reporting to the app.
+        /// without reporting to the app. A launcher's token can't be renewed from here, so that session signs in as this app.
         /// </summary>
         internal void RefreshSessionToken()
         {
             if (!Authenticated || _stopping || _attemptActive) return;
+            if (TokenIsTheLaunchers)
+            {
+                // Signing the session ID this app holds in from the device would start a session of its own with no user.
+                // Sign in as this app instead, as when the launcher's token nears expiry (ReAuthPollCoroutine).
+                Logcat.Info("The session handed over by the launcher got a 401, and this app can't renew it. Re-authenticating.");
+                Authenticate();
+                return;
+            }
             _attemptActive = true;
             _runner.StartCoroutine(CoRefreshSessionToken());
         }
@@ -1636,6 +1653,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _deviceAuthDeferredByHandoff = false;
             _handoffSessionJson = null;
             _handoffSessionId = null;
+            _handoffToken = null;
             _ssoUserDataMergedBeforeAuthSucceeded = false;
 #if UNITY_WEBGL && !UNITY_EDITOR
             _webglUrlPinAutoSubmitAttempted = false;
@@ -1652,6 +1670,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _userData = null;
             _handoffSessionJson = null;
             _handoffSessionId = null;
+            _handoffToken = null;
         }
 
         /// <summary>
@@ -2297,6 +2316,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 _returnToPackage = ResponseData?.ReturnToPackage;
                 // A launcher on an SDK before 3.0 sends none; the session still needs one to come back to this app.
                 _handoffSessionId = !string.IsNullOrEmpty(ResponseData.SessionId) ? ResponseData.SessionId : Guid.NewGuid().ToString();
+                _handoffToken = ResponseData.Token;
                 ResponseData.UserData ??= new Dictionary<string, string>();
                 _userData = new Dictionary<string, string>(ResponseData.UserData);
 
