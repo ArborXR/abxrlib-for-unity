@@ -118,6 +118,20 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             }
         }
 
+        public void Sync(string key, QueueFile file, int generation)
+        {
+            try
+            {
+                // Opened to write: flushing a handle opened only to read fails on Windows and in Mono, and FileStream.Flush
+                // doesn't report it. Shared with every access, so the main thread's appends, reads and deletes aren't refused
+                // while a worker holds it.
+                using (var fs = new FileStream(StreamPath(key, file, generation), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    fs.Flush(true);
+            }
+            catch (FileNotFoundException) { /* deleted since: nothing left to keep */ }
+            catch (DirectoryNotFoundException) { }
+        }
+
         public List<(string line, long position)> Read(string key, QueueFile file, int generation, long after, int max) =>
             ReadLines(StreamPath(key, file, generation), after, max, MaxReadBytes);
 

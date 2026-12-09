@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using AbxrLib.Runtime.Core;
 using AbxrLib.Runtime.Types;
 using Newtonsoft.Json;
@@ -88,6 +89,10 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                               + Buffered(QueueFile.Telemetry) + Buffered(QueueFile.Storage);
         internal int Buffered(QueueFile file) => Buffers[(int)file].Count;
         internal bool HasBuffered => Buffers[0].Count + Buffers[1].Count + Buffers[2].Count > 0;
+        /// <summary>Appends to each stream this run, and how many of them a sync has forced to the device.</summary>
+        internal readonly int[] Appends = new int[3];
+        internal readonly int[] SyncedAppends = new int[3];
+        internal bool Unsynced(QueueFile file) => Appends[(int)file] > SyncedAppends[(int)file];
     }
 
     /// <summary>What <see cref="DurableRecordQueue.CheckSendable"/> found for a sealed session.</summary>
@@ -118,6 +123,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         internal const int MaxRecordChars = 512 * 1024;
         /// <summary>Once the backend has answered for this much of a live stream, its unsent records move to a new file, so a long online session doesn't grow on disk.</summary>
         internal const long CompactAtBytes = 256 * 1024;
+        /// <summary>
+        /// The longest an append waits to be forced to the device. Until then it's in the OS's cache, where a power cut
+        /// loses it: on the emulator one emptied every file a session had appended to over 15 s. A sync costs about 2 ms a
+        /// file there (three files 4.5 ms, 6.5 ms at the 99th percentile), too long for a VR frame, so the periodic one runs
+        /// off the main thread. Five seconds is ext4's own journal interval: at most one extra commit per commit the device
+        /// makes anyway, for at most 5 s of records lost.
+        /// </summary>
+        internal static readonly TimeSpan SyncInterval = TimeSpan.FromSeconds(5);
 
         private readonly IQueueStore _store;
         private readonly Func<DateTime> _utcNow;
@@ -138,6 +151,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         private readonly Func<int> _maxBufferedWhileWriteFails;
         private bool _warnedOverBudget;
         private bool _warnedTooLarge;
+        private readonly Action<Action> _runInBackground;
+        /// <summary>When the oldest append not yet forced to the device was made, or null when there's none.</summary>
+        private DateTime? _unsyncedSince;
+        /// <summary>The streams a worker is forcing to the device, while it runs.</summary>
+        private List<SyncTarget> _syncing;
+        private volatile bool _syncDone;
+        private volatile string _syncError;
+        private bool _warnedSyncFailure;
 
         /// <summary>Raised when records are dropped without being sent: (session, record count, reason, observer ids of this run's records).</summary>
         internal Action<string, int, AbxrObserver.DropReason, List<long>> OnDropped;
@@ -154,14 +175,16 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         {
         }
 
+        /// <param name="runInBackground">Runs the periodic sync's work off the main thread. The thread pool by default.</param>
         internal DurableRecordQueue(IQueueStore store, Func<DateTime> utcNow = null, Func<int> retentionDays = null, Func<long> budgetBytes = null,
-            Func<int> maxBufferedWhileWriteFails = null)
+            Func<int> maxBufferedWhileWriteFails = null, Action<Action> runInBackground = null)
         {
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _utcNow = utcNow ?? (() => DateTime.UtcNow);
             _retentionDays = retentionDays ?? (() => Configuration.Instance.offlineRetentionDays);
             _budgetBytes = budgetBytes ?? (() => Configuration.Instance.offlineDiskBudgetMB * 1024L * 1024L);
             _maxBufferedWhileWriteFails = maxBufferedWhileWriteFails ?? (() => Configuration.Instance.maximumCachedItems);
+            _runInBackground = runInBackground ?? (work => ThreadPool.QueueUserWorkItem(_ => work()));
         }
 
         /// <summary>The default folder, persistentDataPath/abxrlib/queue: the file store's root, and where the offline settings cache lives.</summary>
@@ -418,7 +441,14 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 if (session.HasBuffered) FlushSession(session);
                 WriteSummaryIfDirty(session);
             }
+            SyncIfDue();
             EnforceBudget();
+        }
+
+        public void SyncToDevice()
+        {
+            foreach (var session in _sessions) SyncNow(session);
+            _unsyncedSince = _sessions.Any(HasUnsynced) ? _unsyncedSince ?? _utcNow() : (DateTime?)null;
         }
 
         public List<long> SealLive()
@@ -427,6 +457,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             var session = _live;
             _live = null;
             FlushSession(session);
+            // On the device before the sealed summary is, so a power cut after the seal can't empty the session.
+            SyncNow(session);
             session.Summary.sealedAt = _utcNow();
             session.SummaryDirty = true;
             WriteSummaryIfDirty(session, durable: true);
@@ -648,6 +680,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     summary.State(f).count += session.Buffered(f);
                     session.Buffers[(int)f].Clear();
                     session.SummaryDirty = true;
+                    session.Appends[(int)f]++;
+                    _unsyncedSince ??= _utcNow();
                 });
                 _warnedWriteFailure = false;
                 _writeFailing = false;
@@ -663,6 +697,100 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 }
             }
             WriteSummaryIfDirty(session);
+        }
+
+        private sealed class SyncTarget
+        {
+            public StoredSession Session;
+            public string Key;
+            public QueueFile File;
+            public int Generation;
+            /// <summary>The stream's appends when the sync started: the ones it covers.</summary>
+            public int Appends;
+            /// <summary>Set by the worker, read once it's done.</summary>
+            public bool Synced;
+        }
+
+        private static bool HasUnsynced(StoredSession session) =>
+            session.Unsynced(QueueFile.Records) || session.Unsynced(QueueFile.Telemetry) || session.Unsynced(QueueFile.Storage);
+
+        /// <summary>
+        /// Once the oldest append not yet on the device is SyncInterval old, a worker forces every stream with such appends
+        /// there. One sync runs at a time, and a stream it couldn't force goes in the next one.
+        /// </summary>
+        private void SyncIfDue()
+        {
+            if (_syncing != null)
+            {
+                if (!_syncDone) return;
+                FinishSync();
+            }
+            if (!(_unsyncedSince is DateTime since)) return;
+            var now = _utcNow();
+            // A clock set back syncs now, rather than waiting out the gap.
+            if (now >= since && now - since < SyncInterval) return;
+            var targets = new List<SyncTarget>();
+            foreach (var s in _sessions)
+                foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
+                    if (s.Unsynced(f))
+                        targets.Add(new SyncTarget { Session = s, Key = s.Summary.fileKey, File = f, Generation = s.Summary.State(f).generation, Appends = s.Appends[(int)f] });
+            _unsyncedSince = null;
+            if (targets.Count == 0) return;
+            _syncing = targets;
+            _syncDone = false;
+            _syncError = null;
+            var store = _store;
+            _runInBackground(() =>
+            {
+                foreach (var t in targets)
+                {
+                    try
+                    {
+                        store.Sync(t.Key, t.File, t.Generation);
+                        t.Synced = true;
+                    }
+                    catch (Exception ex) { _syncError ??= ex.Message; }
+                }
+                _syncDone = true;
+            });
+        }
+
+        /// <summary>Records what the worker forced to the device. A stream it couldn't is left for the next interval.</summary>
+        private void FinishSync()
+        {
+            foreach (var t in _syncing)
+                if (t.Synced) t.Session.SyncedAppends[(int)t.File] = Math.Max(t.Session.SyncedAppends[(int)t.File], t.Appends);
+            _syncing = null;
+            if (_syncError == null)
+            {
+                _warnedSyncFailure = false;
+                return;
+            }
+            WarnSyncFailure(_syncError);
+            _unsyncedSince ??= _utcNow();
+        }
+
+        /// <summary>Forces a session's appends not yet on the device there, on this thread.</summary>
+        private void SyncNow(StoredSession session)
+        {
+            foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
+            {
+                if (!session.Unsynced(f)) continue;
+                int appends = session.Appends[(int)f];
+                try
+                {
+                    _store.Sync(session.Summary.fileKey, f, session.Summary.State(f).generation);
+                    session.SyncedAppends[(int)f] = appends;
+                }
+                catch (Exception ex) { WarnSyncFailure(ex.Message); }
+            }
+        }
+
+        private void WarnSyncFailure(string message)
+        {
+            if (_warnedSyncFailure) return;
+            _warnedSyncFailure = true;
+            Logcat.Warning($"Couldn't force the offline queue to storage ({message}). A power cut could lose its newest records; the SDK tries again.");
         }
 
         /// <summary>

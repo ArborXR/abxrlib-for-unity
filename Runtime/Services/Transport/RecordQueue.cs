@@ -140,6 +140,12 @@ namespace AbxrLib.Runtime.Services.Transport
         void Flush();
 
         /// <summary>
+        /// Forces what's written to disk onto the device now, on this thread (the app is pausing, and a headset may lose
+        /// power before it resumes). Flush forces it on its own every few seconds. The in-memory queue has nothing to do.
+        /// </summary>
+        void SyncToDevice();
+
+        /// <summary>
         /// Ends the live session (EndSession, StartNewSession, quit). On disk it's kept for replay; in memory its records
         /// are dropped, and their observer ids returned.
         /// </summary>
@@ -278,6 +284,8 @@ namespace AbxrLib.Runtime.Services.Transport
         }
 
         public void Flush() { }
+
+        public void SyncToDevice() { }
 
         public List<long> SealLive() => ClearAll();
 

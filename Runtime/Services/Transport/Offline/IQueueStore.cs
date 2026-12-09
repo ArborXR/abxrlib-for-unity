@@ -36,6 +36,12 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// </summary>
         void Append(string key, int[] generations, IReadOnlyList<string>[] lines, Action<QueueFile, long> committed);
 
+        /// <summary>
+        /// Forces a stream generation's records to the device, so a power cut can't take them. A generation with no file
+        /// is skipped. Safe to call from any thread: the queue makes its periodic syncs off the main thread.
+        /// </summary>
+        void Sync(string key, QueueFile file, int generation);
+
         /// <summary>Up to max records of a stream's generation after a position, each with its own position, oldest first.</summary>
         List<(string line, long position)> Read(string key, QueueFile file, int generation, long after, int max);
 

@@ -1081,6 +1081,12 @@ internal sealed class FaultyQueueStore : IQueueStore
         _files.Append(key, generations, lines, committed);
     }
 
+    public void Sync(string key, QueueFile file, int generation)
+    {
+        ThrowIfKilled();
+        _files.Sync(key, file, generation);
+    }
+
     public List<(string line, long position)> Read(string key, QueueFile file, int generation, long after, int max) =>
         FailReads ? throw new IOException("Sharing violation (simulated).") : _files.Read(key, file, generation, after, max);
 

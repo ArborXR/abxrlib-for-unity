@@ -126,7 +126,7 @@ namespace AbxrLib.Runtime.Services.Transport
             _replayer?.Cancel();
 #endif
             // What's on disk stays for the next transport; nothing buffered is lost.
-            lock (_lock) { _queue.Flush(); }
+            lock (_lock) { _queue.Flush(); _queue.SyncToDevice(); }
         }
 
         public AbxrTransportRest(AbxrAuthService authService, MonoBehaviour runner, IRecordQueue queue = null)
@@ -329,12 +329,15 @@ namespace AbxrLib.Runtime.Services.Transport
         private static int ReplayChunkSize(RecordStream stream) =>
             stream == RecordStream.Storage ? ChunkSize(stream) : Math.Max(ChunkSize(stream), ReplayDataChunkSize);
 
-        /// <summary>Sends at the next tick, and writes buffered records to disk now (the app may be losing focus or going to sleep).</summary>
+        /// <summary>
+        /// Sends at the next tick, and writes buffered records to disk and forces them onto the device now (the app may be
+        /// losing focus or going to sleep, and a headset can run out of power before it wakes).
+        /// </summary>
         public void ForceSend()
         {
             _nextDataSendAt = 0;
             _nextStorageSendAt = 0;
-            lock (_lock) { _queue.Flush(); }
+            lock (_lock) { _queue.Flush(); _queue.SyncToDevice(); }
         }
 
         // ── Storage reads ────────────────────────────────────────
