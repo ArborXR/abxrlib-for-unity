@@ -112,7 +112,7 @@ AIDL → ArborInsightsClient (separate APK)
 
 ## Build and Usage (for app developers)
 
-- **Install:** Add package from git URL `https://github.com/ArborXR/abxrlib-for-unity.git` (Package Manager → Add package from git URL). See README for configuration and quick start.
+- **Install:** Add package from git URL `https://github.com/ArborXR/abxrlib-for-unity.git#v3.1.0` (Package Manager → Add package from git URL). See README for configuration and quick start. The tag pins new installs to the release, so `main` can take work for the next one; each release bumps it here, in README.md and in INTEGRATION_INSTRUCTIONS.md, along with `package.json` and `AbxrLibVersion.Version`.
 - **Android + device service:** Obtain and install the ArborInsightsClient APK from your distribution channel. Ensure `Plugins/Android/` includes the **matching client AAR** (e.g. `insights-client-service.aar`) from the same source.
 
 ## Input request (auth keyboard/PIN pad)
