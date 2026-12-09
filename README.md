@@ -109,6 +109,16 @@ The prompts take taps and clicks only through an `EventSystem`, and a new scene 
 >
 > One deprecation: `enableArborInsightsClient` is now `[Obsolete]`. The Insights device service it turns on is being removed in a later release, after which the setting does nothing. Leave it as it is; it still works in 3.0 and 3.1.
 
+> **Upgrading from 3.0?** No API changes, but headsets and desktop now keep data offline (see [Offline Capture](#offline-capture)), which changes five things:
+>
+> 1. `EndSession`, `StartNewSession` and quitting no longer drop what the session couldn't send. It waits on disk and uploads later as that session. `DropReason.SessionEnded` now happens only on WebGL.
+> 2. `Abxr.ClearPairing()` also deletes the offline backlog. To delete queued data without unpairing, call `Abxr.ClearQueuedData()`.
+> 3. A PIN sign-in needs a connection. Offline, `OnAuthCompleted(false, "A connection is needed to sign in with a PIN.")` fires and the PIN pad appears once the device is online. An email or text sign-in works offline.
+> 4. Storage written while the session signs in is kept and uploads with it; 3.0 dropped it with `DropReason.NotAuthenticated`. Offline, `StorageGetEntry` returns null, so don't write a default over a null read: it would upload later and replace what's on the server.
+> 5. On a headset's first launch, automatic telemetry waits for the org's config, then follows the org's setting.
+>
+> `GetOrgId()` now returns the organization the app signed in to on headsets without the ArborXR client, and uploads keep going while `Time.timeScale` is 0. The [3.1.0 release notes](https://github.com/ArborXR/abxrlib-for-unity/releases/tag/v3.1.0) list the rest.
+
 ---
 
 ## Configuration
