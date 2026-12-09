@@ -351,18 +351,7 @@ namespace AbxrLib.Runtime.Services.Transport
             yield return request.SendWebRequest();
             if (request.result == UnityWebRequest.Result.Success)
             {
-                try
-                {
-                    string text = request.downloadHandler?.text;
-                    var wrapper = JsonConvert.DeserializeObject<StoragePayloadWrapper>(text);
-                    List<Dictionary<string, string>> result = wrapper?.data?.Count > 0 ? wrapper.data[0].data : null;
-                    if (result == null && !string.IsNullOrEmpty(text))
-                    {
-                        var list = JsonConvert.DeserializeObject<List<Dictionary<string, string>>>(text);
-                        if (list != null) result = list;
-                    }
-                    onComplete?.Invoke(result);
-                }
+                try { onComplete?.Invoke(StorageEntryFrom(request.downloadHandler?.text)); }
                 catch { onComplete?.Invoke(null); }
             }
             else
@@ -370,6 +359,32 @@ namespace AbxrLib.Runtime.Services.Transport
                 Logcat.Warning($"Storage GET failed: {request.error}");
                 onComplete?.Invoke(null);
             }
+        }
+
+        /// <summary>Timestamps stay as sent, so a row's milliseconds survive to the comparison below.</summary>
+        private static readonly JsonSerializerSettings StorageReadSettings = new JsonSerializerSettings { DateParseHandling = DateParseHandling.None };
+
+        /// <summary>
+        /// The entry a storage GET answered with. lib-backend keeps a user's entry per device, so a user who saved on more
+        /// than one headset gets a row from each: the newest one is the user's latest. A row whose time doesn't parse
+        /// counts as oldest, and of rows with the same time the first wins.
+        /// </summary>
+        internal static List<Dictionary<string, string>> StorageEntryFrom(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            var wrapper = JsonConvert.DeserializeObject<StoragePayloadWrapper>(text, StorageReadSettings);
+            StoragePayload newest = null;
+            DateTimeOffset newestAt = DateTimeOffset.MinValue;
+            foreach (var row in wrapper?.data ?? new List<StoragePayload>())
+            {
+                if (row == null) continue;
+                var at = DateTimeOffset.TryParse(row.timestamp, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+                    ? parsed : DateTimeOffset.MinValue;
+                if (newest == null || at > newestAt) { newest = row; newestAt = at; }
+            }
+            if (newest?.data != null) return newest.data;
+            return JsonConvert.DeserializeObject<List<Dictionary<string, string>>>(text, StorageReadSettings);
         }
 
         public IEnumerator StorageDeleteCoroutine(global::Abxr.StorageScope scope, string name, Action<bool> onComplete)
