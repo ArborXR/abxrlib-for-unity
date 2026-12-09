@@ -294,6 +294,38 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.LessOrEqual(_server.Bodies(AuthPath).Count, 1, "One request for a new token.");
     }
 
+    [UnityTest]
+    public IEnumerator LiveUnauthorized_RefreshesTheTokenFromTheDeviceOnly_SoTheBackendKeepsTheUser()
+    {
+        // A custom sign-in with the session's user data makes lib-backend name the user again, which hashes a PIN session's
+        // LMS user ID and drops the user when the org keeps no PII. A sign-in with no type from the same device keeps it.
+        ModifyConfig("maxCallFrequencySeconds", 0.1f);
+        bool refused = false;
+        _server.Respond = (path, body) =>
+        {
+            if (path != DataPath || refused) return Answer(path, body);
+            refused = true;
+            return new LocalRestServer.Answer(401, "{\"detail\":\"Invalid token\"}");
+        };
+        SimulateAuth(BuildTestAuthResponse(userId: "lms-user-1", userData: new Dictionary<string, string> { ["id"] = "lms-user-1", ["name"] = "Sam" }));
+        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
+        Abxr.Event("before_refresh", null, sendTelemetry: false);
+        AbxrSubsystem.Instance.RestTransportForTesting.ForceSend();
+        yield return WaitFor(() => _server.Bodies(AuthPath).Count >= 1, 5f);
+
+        string refresh = _server.Bodies(AuthPath).Single();
+        StringAssert.Contains("\"sessionId\":\"" + auth.SessionId + "\"", refresh, "The same session signs in again.");
+        StringAssert.DoesNotContain("authMechanism", refresh, "No sign-in type, so lib-backend keeps the session's user.");
+        StringAssert.DoesNotContain("lms-user-1", refresh, "No user data or user ID.");
+
+        yield return WaitFor(() => !auth.UserMayStillBeNamed, 5f);
+        Abxr.SetUserData("learner-7");
+        yield return WaitFor(() => _server.Bodies(AuthPath).Count >= 2, 5f);
+        string sync = _server.Bodies(AuthPath)[1];
+        StringAssert.Contains("\"type\":\"custom\"", sync, "SetUserData still sends its user data.");
+        StringAssert.Contains("\"id\":\"learner-7\"", sync);
+    }
+
     // ── Offline sign-in from the cached policy (D7) ──────────
 
     private static readonly string OrgToken = "eyJhbGciOiJIUzI1NiJ9." +

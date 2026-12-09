@@ -540,8 +540,8 @@ namespace AbxrLib.Runtime.Services.Auth
         }
 
         /// <summary>
-        /// The live token stopped working mid-session (a 401 on upload). Signs the same session in again with its user
-        /// data, as SetUserData does, without reporting to the app.
+        /// The live token stopped working mid-session (a 401 on upload). Signs the same session in again from this device,
+        /// without reporting to the app.
         /// </summary>
         internal void RefreshSessionToken()
         {
@@ -552,13 +552,14 @@ namespace AbxrLib.Runtime.Services.Auth
 
         private IEnumerator CoRefreshSessionToken()
         {
-            _setUserDataReAuthActive = true;
+            // No sign-in type and no user data: lib-backend keeps the session's user on a re-sign-in from the same device
+            // (INS-527). A custom sign-in would name the user again from the user data, which hashes a PIN session's LMS user
+            // ID and drops the user when the org keeps no PII.
             yield return AuthRequestCoroutine((success, errorMsg) =>
             {
-                _setUserDataReAuthActive = false;
                 _attemptActive = false;
                 if (!success) Logcat.Warning($"Couldn't refresh the session's token: {errorMsg}");
-            }, withRetry: false);
+            }, withRetry: false, deviceOnly: true);
         }
 
         /// <summary>
@@ -1013,8 +1014,8 @@ namespace AbxrLib.Runtime.Services.Auth
             return refusalStatus && ExtractExplicitApiError(result.Body) != null;
         }
 
-        /// <summary>Attempts auth via current transport. Invokes onComplete(success, errorMessage). When withRetry is true, retries until success or terminal failure, and invokes onRetrying(message) once, at the first transient failure, while it keeps retrying; when false (e.g. keyboard submit), one attempt only.</summary>
-        private IEnumerator AuthRequestCoroutine(Action<bool, string> onComplete, bool withRetry = true, Action<string> onRetrying = null)
+        /// <summary>Attempts auth via current transport. Invokes onComplete(success, errorMessage). When withRetry is true, retries until success or terminal failure, and invokes onRetrying(message) once, at the first transient failure, while it keeps retrying; when false (e.g. keyboard submit), one attempt only. deviceOnly sends no auth_mechanism on a single attempt (the token refresh).</summary>
+        private IEnumerator AuthRequestCoroutine(Action<bool, string> onComplete, bool withRetry = true, Action<string> onRetrying = null, bool deviceOnly = false)
         {
             int generation = _sessionGeneration;
             string pairedInstanceId = _pairedInstanceId;
@@ -1023,8 +1024,8 @@ namespace AbxrLib.Runtime.Services.Auth
 
             if (string.IsNullOrEmpty(_payload.sessionId)) _payload.sessionId = Guid.NewGuid().ToString();
             var authMech = CreateAuthMechanismDict();
-            // Device authentication (withRetry): never send auth_mechanism; backend returns token or user authentication required. When withRetry is false (keyboard submit or SetUserData re-auth), send authMech so we send type=custom + userData for SetUserData or type+prompt for user authentication.
-            if (withRetry)
+            // Device authentication (withRetry) and the token refresh (deviceOnly): never send auth_mechanism; backend returns token or user authentication required. Otherwise (keyboard submit or SetUserData re-auth), send authMech so we send type=custom + userData for SetUserData or type+prompt for user authentication.
+            if (withRetry || deviceOnly)
                 _payload.authMechanism = null;
             else
                 _payload.authMechanism = IsAuthMechanismMeaningful(authMech) ? authMech : null;
