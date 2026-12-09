@@ -228,7 +228,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                             if (newer) continue;
                             if (summary == null)
                             {
-                                Logcat.Warning("Dropped an offline session whose summary couldn't be read.");
+                                Logcat.Info("Dropped an offline session whose summary couldn't be read.");
                                 _store.DeleteSession(key);
                                 continue;
                             }
@@ -288,9 +288,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                         }
                         // Deleted below with nothing to send, or kept with what's left. Either way not without a trace.
                         if (lost > 0 && session.Pending == 0)
-                            Logcat.Warning($"Dropped offline session {summary.sessionId}: the device lost the {lost} records it had written, most likely to a power cut before they reached storage.");
+                            Logcat.Info($"Dropped offline session {summary.sessionId}: the device lost the {lost} records it had written, most likely to a power cut before they reached storage.");
                         else if (lost > 0)
-                            Logcat.Warning($"Offline session {summary.sessionId} lost {lost} of its records, most likely to a power cut before they reached storage. The rest upload as usual.");
+                            Logcat.Info($"Offline session {summary.sessionId} lost {lost} of its records, most likely to a power cut before they reached storage. The rest upload as usual.");
                         long bytes = _store.SummarySize(key);
                         foreach (QueueFile f in Enum.GetValues(typeof(QueueFile)))
                             bytes += _store.StreamSize(key, f, summary.State(f).generation);
@@ -384,7 +384,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 if (!_warnedOverBudget)
                 {
                     _warnedOverBudget = true;
-                    Logcat.Warning("The offline queue is at its disk budget (Offline Disk Budget MB). New records are dropped until it uploads.");
+                    Logcat.Info("The offline queue is at its disk budget (Offline Disk Budget MB). New records are dropped until it uploads.");
                 }
                 return false;
             }
@@ -394,7 +394,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 if (!_warnedTooLarge)
                 {
                     _warnedTooLarge = true;
-                    Logcat.Warning($"A record of {line.Length / 1024} KB is over the offline queue's {MaxRecordChars / 1024} KB limit per record, so it was dropped.");
+                    Logcat.Info($"A record of {line.Length / 1024} KB is over the offline queue's {MaxRecordChars / 1024} KB limit per record, so it was dropped.");
                 }
                 return false;
             }
@@ -606,7 +606,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 if (!TryPeek(session, stream, 1, out var chunk)) return Sendable.NotYet;
                 if (chunk != null) return Sendable.Ready;
             }
-            Logcat.Warning($"Dropped offline session {session.SessionId}: it has no records left to read.");
+            Logcat.Info($"Dropped offline session {session.SessionId}: it has no records left to read.");
             Delete(session);
             return Sendable.Gone;
         }
@@ -883,7 +883,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     }
                     _diskBytes -= _store.DeleteStream(s.Summary.fileKey, QueueFile.Telemetry, before.generation);
                     WriteSummaryIfDirty(s);
-                    Logcat.Warning($"The offline queue is over its disk budget, so it dropped {dropped} telemetry records of session {s.SessionId}.");
+                    Logcat.Info($"The offline queue is over its disk budget, so it dropped {dropped} telemetry records of session {s.SessionId}.");
                     if (dropped > 0) OnDropped?.Invoke(s.SessionId, dropped, AbxrObserver.DropReason.Retention, null);
                 }
                 catch (Exception ex) { Logcat.Debug($"Couldn't drop offline telemetry: {ex.Message}"); }
@@ -891,7 +891,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             foreach (var s in _sessions.Where(s => s != _live).ToList())
             {
                 if (_diskBytes <= budget) break;
-                Logcat.Warning($"The offline queue is over its disk budget, so it dropped session {s.SessionId}.");
+                Logcat.Info($"The offline queue is over its disk budget, so it dropped session {s.SessionId}.");
                 Drop(s, AbxrObserver.DropReason.Retention);
             }
             _overBudget = _diskBytes > budget;

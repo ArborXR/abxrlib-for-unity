@@ -132,7 +132,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
             string app = SavedSignIn.AppKeyOf(credentials), org = SavedSignIn.OrgKeyOf(credentials), instance = SavedSignIn.InstanceKeyOf(credentials);
             if (!signIn.SameIdentity(app, org, instance))
             {
-                Logcat.Warning($"Dropped offline session {session.SessionId}: it was recorded as a different app, organization or paired instance.");
+                Logcat.Info($"Dropped offline session {session.SessionId}: it was recorded as a different app, organization or paired instance.");
                 _queue.Drop(session, AbxrObserver.DropReason.IdentityChanged);
                 keepGoing(true);
                 yield break;
@@ -179,7 +179,7 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                             _queue.MarkReplayFailed(session);
                             if (session.Summary.failedReplays >= DurableRecordQueue.MaxFailedReplays)
                             {
-                                Logcat.Warning($"Dropped offline session {session.SessionId}: the backend refused its sign-in on {session.Summary.failedReplays} launches.");
+                                Logcat.Info($"Dropped offline session {session.SessionId}: the backend refused its sign-in on {session.Summary.failedReplays} launches.");
                                 _queue.Drop(session, AbxrObserver.DropReason.Rejected);
                             }
                             else

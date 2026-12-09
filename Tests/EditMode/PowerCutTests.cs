@@ -111,7 +111,7 @@ public class PowerCutTests
 
         store.CutPower();
 
-        LogAssert.Expect(LogType.Warning, new Regex("Offline session s lost 1 of its records"));
+        LogAssert.Expect(LogType.Log, new Regex("Offline session s lost 1 of its records"));
         var relaunched = NewQueue();
         CollectionAssert.AreEqual(new[] { "a", "t" }, Pending(relaunched, relaunched.SealedSessions().Single()));
     }
@@ -128,7 +128,7 @@ public class PowerCutTests
 
         store.CutPower();
 
-        LogAssert.Expect(LogType.Warning, new Regex("Dropped offline session s: the device lost the 2 records it had written"));
+        LogAssert.Expect(LogType.Log, new Regex("Dropped offline session s: the device lost the 2 records it had written"));
         var relaunched = NewQueue();
         Assert.AreEqual(0, relaunched.PendingSessions);
     }
