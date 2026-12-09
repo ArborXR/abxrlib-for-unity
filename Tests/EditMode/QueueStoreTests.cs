@@ -216,4 +216,17 @@ public class FileQueueStoreTests
         Assert.IsTrue(q.Add("s", Event("small")));
         Assert.AreEqual(1, q.PendingRecords);
     }
+
+    [Test]
+    public void DeleteSession_RemovesASummaryTempFile_SoARelaunchDoesNotBringTheSessionBack()
+    {
+        var store = new FileQueueStore(_root);
+        store.WriteSummary("abc", "{\"sessionId\":\"s\"}", durable: false);
+        // What a summary write leaves when its rename fails after the summary was moved aside.
+        File.WriteAllText(Path.Combine(_root, "s-abc.json.tmp"), "{\"sessionId\":\"s\"}");
+
+        store.DeleteSession("abc");
+
+        Assert.IsEmpty(new FileQueueStore(_root).ReadSummaries(), "Load promotes a temp file with no summary, so the delete takes it too.");
+    }
 }

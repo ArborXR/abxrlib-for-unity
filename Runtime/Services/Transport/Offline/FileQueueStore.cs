@@ -229,6 +229,9 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                 foreach (var path in Directory.GetFiles(_root, SummaryPrefix + key + ".*" + StreamExtension)) freed += DeleteFile(path);
             freed += DeleteFile(SummaryPath(key));
             freed += DeleteFile(BackupPath(key));
+            // A summary write that failed halfway leaves its temp file as the only copy, and the next Load would make it
+            // the summary again.
+            TryDelete(SummaryPath(key) + ".tmp");
             return freed;
         }
 
