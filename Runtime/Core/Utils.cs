@@ -633,8 +633,9 @@ namespace AbxrLib.Runtime.Core
                 if (int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int seconds))
                     return ClampRetryAfter(seconds);
                 DateTime? retryAt = ParseHttpDate(value);
+                // Clamped before the cast: a date decades away doesn't fit an int.
                 if (retryAt.HasValue)
-                    return ClampRetryAfter((int)Math.Ceiling((retryAt.Value - nowUtc).TotalSeconds));
+                    return (int)Math.Min(Math.Max(Math.Ceiling((retryAt.Value - nowUtc).TotalSeconds), 1), 3600);
             }
             return defaultSeconds;
         }

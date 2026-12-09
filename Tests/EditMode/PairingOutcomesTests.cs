@@ -226,6 +226,13 @@ public class PairingOutcomesTests
         Assert.AreEqual(1, Utils.ParseRetryAfter(Now.AddSeconds(-30).ToString("r"), Now));
     }
 
+    [Test]
+    public void ParseRetryAfter_ClampsAnHttpDateDecadesAway()
+    {
+        // More seconds than an int holds, so the clamp has to come before the cast.
+        Assert.AreEqual(3600, Utils.ParseRetryAfter(new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc).ToString("r"), Now));
+    }
+
     // ── Request ───────────────────────────────────────────────────
 
     [TestCase("https://api.xrdm.app/", "https://api.xrdm.app/api/insights-pairing/redeem")]
