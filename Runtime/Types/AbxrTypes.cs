@@ -85,7 +85,7 @@ namespace AbxrLib.Runtime.Types
         /// <summary>
         /// True when some source (config, the ArborXR client, an override, an intent, or a URL) supplied an org credential:
         /// an org token, or an org id with its auth secret (legacy, or what a dynamic org token is built from). An org id
-        /// alone doesn't count, since GetOrgId() falls back to the configured one even where it isn't used.
+        /// alone doesn't count, since GetCredentialOrgId() falls back to the configured one even where it isn't used.
         /// Well-formedness is IsValid()'s job.
         /// </summary>
         public bool HasOrgCredential() =>
@@ -267,6 +267,12 @@ namespace AbxrLib.Runtime.Types
         /// <summary>Set by Json.NET when the response had a deviceName key at all, so a backend that doesn't send it can't clear the stored name.</summary>
         [JsonIgnore]
         public bool DeviceNameSpecified;
+        /// <summary>
+        /// The UUID of the organization this sign-in belongs to, on every sign-in path (SDK-100). Null from a backend before
+        /// it. In an auth handoff it's the launcher's, under the OrgId key. Abxr.GetOrgId() returns it without the ArborXR client.
+        /// </summary>
+        [JsonProperty("orgId")]
+        public string OrgId;
 
         /// <summary>
         /// The session has a user, so it can use user-scope storage. A handed-over session with no user carries an empty

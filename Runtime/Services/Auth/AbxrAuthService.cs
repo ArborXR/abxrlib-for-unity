@@ -244,6 +244,33 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <summary>StartNewSession scheduled this session's sign-in for a later frame, while pairing resolves.</summary>
         private bool _signInScheduled;
 
+        /// <summary>
+        /// The org ID the backend returned for this session's sign-in or handoff (SDK-106). Until the session signs in online,
+        /// the one the last online sign-in as this identity returned, so an offline launch or a re-auth has it too. Null when
+        /// neither has one, once signed in online without one (a backend from before SDK-100 or a launcher before 3.1 didn't
+        /// say), and once the instance it signed in as is revoked.
+        /// </summary>
+        internal string SignInOrgId
+        {
+            get
+            {
+                if (_signInOrgIdRevoked) return null;
+                string orgId = ResponseData?.OrgId;
+                if (!string.IsNullOrEmpty(orgId)) return orgId;
+                if (Authenticated) return null;
+                string cached = _offlineSettings?.Get(_identityKey)?.orgId;
+                return string.IsNullOrEmpty(cached) ? null : cached;
+            }
+        }
+
+        private bool _signInOrgIdRevoked;
+
+        /// <summary>
+        /// The instance this session signed in as was revoked, here or by a replay: its org ID is no longer GetOrgId()'s, though
+        /// the session runs on until its next attempt (SDK-106).
+        /// </summary>
+        internal void DropRevokedSignInOrgId() => _signInOrgIdRevoked = true;
+
         /// <summary>The App Token a pairing redeem proves the build with. Empty in legacy (app id) mode, which can't pair.</summary>
         internal string AppTokenForPairing => _runtimeAuth.useAppTokens ? _runtimeAuth.appToken ?? "" : "";
 
@@ -265,6 +292,9 @@ namespace AbxrLib.Runtime.Services.Auth
             StopReAuthPolling();
             if (clearStateFirst)
                 ClearAuthenticationState();
+            // Set again once this attempt has an identity. One that ends without one leaves nothing for SignInOrgId to read.
+            _identityKey = null;
+            _signInOrgIdRevoked = false;
 
             // Load runtime auth from Configuration, then apply GetArborData/GetQueryData/intent so runtime config reflects all sources.
             // When tests inject runtime auth, skip loading from Configuration so the injected values are used.
@@ -387,7 +417,14 @@ namespace AbxrLib.Runtime.Services.Auth
                         _payload.priorAppInstanceId = priorInstanceId;
                     return true;
                 case Abxr.PairingState.Paired:
-                    if (_pairing.IsSuspendedForSession) return EndQuietly(AccessSuspendedMessage);
+                    if (_pairing.IsSuspendedForSession)
+                    {
+                        // Still this identity, so GetOrgId() keeps answering from its cache (SDK-106). The key a sign-in would use.
+                        if (_runtimeAuth.useAppTokens && _pairing.TryGetStored(out string heldToken, out string heldInstanceId))
+                            _identityKey = OfflineSettingsCache.KeyOf(new AuthPayload
+                                { appToken = _runtimeAuth.appToken, appInstanceToken = heldToken, deviceId = heldInstanceId });
+                        return EndQuietly(AccessSuspendedMessage);
+                    }
                     if (!_runtimeAuth.useAppTokens || !_pairing.TryGetStored(out string token, out string instanceId))
                         return EndQuietly(NoIdentityMessage);
                     // The instance is the identity, and its id is the device id. An org token a late ArborXR client
@@ -1052,6 +1089,10 @@ namespace AbxrLib.Runtime.Services.Auth
                     // A rename in the Portal reaches the SDK here (INS-511), but only when the backend sent the key at all.
                     if (pairedInstanceId != null && ResponseData.DeviceNameSpecified)
                         _pairing.UpdateDeviceName(pairedInstanceId, ResponseData.DeviceName);
+                    // What GetOrgId() answers until the next online sign-in, re-auths included, whether or not this one fetches
+                    // the org's config (SDK-106). A handed-over session's org is the launcher's, not this identity's.
+                    if (!_sessionUsedAuthHandoff)
+                        _offlineSettings?.SaveOrgId(_identityKey, ResponseData.OrgId);
                     _payload.buildType = savedBuildType;
                     onComplete(true, null);
                     yield break;
@@ -1359,7 +1400,9 @@ namespace AbxrLib.Runtime.Services.Auth
                             _offlineSettings?.Save(_identityKey, new CachedOrgSettings
                             {
                                 authMechanism = new AuthMechanism { type = _authMechanism.type, prompt = _authMechanism.prompt, domain = _authMechanism.domain },
-                                automaticTelemetry = config.enableAutomaticTelemetry
+                                automaticTelemetry = config.enableAutomaticTelemetry,
+                                // Saved at sign-in, and never from a handed-over session.
+                                orgId = _offlineSettings.Get(_identityKey)?.orgId
                             });
                         string authType = _authMechanism?.type ?? "";
                         if (!string.IsNullOrEmpty(authType) && !string.Equals(authType, "none", StringComparison.OrdinalIgnoreCase))
@@ -1860,7 +1903,8 @@ namespace AbxrLib.Runtime.Services.Auth
                 ["DeviceId"]          = _payload?.deviceId ?? "",
                 ["AppToken"]          = _payload?.appToken ?? "",
                 ["OrgToken"]          = _payload?.orgToken ?? "",
-                ["OrgId"]             = _payload?.orgId ?? "",
+                // The org this session signed in to (SDK-106); a backend from before SDK-100 leaves the legacy credential's.
+                ["OrgId"]             = !string.IsNullOrEmpty(ResponseData.OrgId) ? ResponseData.OrgId : _payload?.orgId ?? "",
                 ["TokenExpirationMs"] = expiryMs,
                 ["SessionId"]         = HandoffSessionId ?? "",
             };
@@ -2091,7 +2135,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 try
                 {
                     string fingerprint = Abxr.GetFingerprint();
-                    string orgId = Abxr.GetOrgId();
+                    string orgId = Abxr.GetCredentialOrgId();
                     string dynamicToken = Utils.BuildOrgTokenDynamic(orgId, fingerprint);
                     if (!string.IsNullOrEmpty(dynamicToken))
                         _runtimeAuth.orgToken = dynamicToken;
@@ -2105,7 +2149,7 @@ namespace AbxrLib.Runtime.Services.Auth
             }
             else
             {
-                _runtimeAuth.orgId = Abxr.GetOrgId();
+                _runtimeAuth.orgId = Abxr.GetCredentialOrgId();
                 try
                 {
                     _runtimeAuth.authSecret = Abxr.GetFingerprint();
@@ -2410,11 +2454,11 @@ namespace AbxrLib.Runtime.Services.Auth
                 _runtimeAuth.deviceId = value ?? "";
         }
 
-        /// <summary>Applies current Abxr getters (GetOrgId, GetFingerprint, GetDeviceId, GetDeviceTags) to _runtimeAuth so values set via Abxr setters (or from MDM via GetDeviceTags) are used. Only overwrites when the getter returns a non-empty value so we do not wipe config/injected credentials with empty (e.g. Editor with no MDM).</summary>
+        /// <summary>Applies current Abxr getters (GetCredentialOrgId, GetFingerprint, GetDeviceId, GetDeviceTags) to _runtimeAuth so values set via Abxr setters (or from MDM via GetDeviceTags) are used. Only overwrites when the getter returns a non-empty value so we do not wipe config/injected credentials with empty (e.g. Editor with no MDM). The org ID leaves out what a sign-in returned (SDK-106), so it never becomes what the next sign-in sends.</summary>
         private void ApplyAbxrOverridesToRuntimeAuth()
         {
             if (_runtimeAuth == null) return;
-            string orgId = Abxr.GetOrgId();
+            string orgId = Abxr.GetCredentialOrgId();
             if (!string.IsNullOrEmpty(orgId))
                 _runtimeAuth.orgId = orgId;
             string authSecret = Abxr.GetFingerprint();

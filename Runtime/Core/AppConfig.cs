@@ -24,7 +24,7 @@ namespace AbxrLib.Runtime.Core
 
         [Header("Application Identity")]
         [Tooltip("Legacy scheme only: the Application ID, required there.")] public string appID;
-        [Tooltip("On the legacy scheme, Development and Production (Custom APK) builds sign in with it; in Production the device's MDM supplies it. On either scheme, Abxr.GetOrgId() returns it when no ArborXR client supplies one.")] public string orgID;
+        [Tooltip("On the legacy scheme, Development and Production (Custom APK) builds sign in with it; in Production the device's MDM supplies it. On either scheme, Abxr.GetOrgId() returns it when no ArborXR client supplies one, until the app signs in and the backend returns its organization.")] public string orgID;
         [Tooltip("Legacy scheme only. Development and Production (Custom APK) builds sign in with it; in Production the device's MDM supplies it.")] public string authSecret;
         [HideInInspector]
         [Tooltip("Optional")] public string launcherAppID;

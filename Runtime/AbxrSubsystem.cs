@@ -596,9 +596,15 @@ namespace AbxrLib.Runtime
                 if (reason == Abxr.PairingChangeReason.Cleared) _transport?.ClearAllPending(AbxrObserver.DropReason.Cleared);
                 _offlineSettings?.Clear();
             }
-            // Offline RFC D5: a revoke deletes what the instance queued. A 403 suspension keeps it.
+            // Offline RFC D5: a revoke deletes what the instance queued. A 403 suspension keeps it. The instance can't sign in
+            // again, so its cached settings go too, before the app hears of it, and so does the org a session signed in as it
+            // returned: that org ID is no longer GetOrgId()'s (SDK-106).
             if (reason == Abxr.PairingChangeReason.Revoked)
+            {
                 _transport?.ClearAllPending(AbxrObserver.DropReason.Revoked);
+                _offlineSettings?.Clear();
+                _authService?.DropRevokedSignInOrgId();
+            }
 
             if (state == Abxr.PairingState.Unpaired) StopRecordingWhileUnpaired();
             if (state == Abxr.PairingState.Paired)
@@ -1507,9 +1513,35 @@ internal void StartNewSession()
 			_authService?.SetRuntimeAuthDeviceId(deviceId);
 		}
 
-		internal string GetOrgId() =>
-			_overrideOrgId != null ? _overrideOrgId : (_arborMdmClient != null && _arborMdmClient.IsConnected() ? _arborMdmClient.ServiceWrapper?.GetOrgId() : Configuration.Instance?.orgID ?? "");
-		
+		internal string GetOrgId() => ResolveOrgId(includeSignIn: true);
+
+		/// <summary>
+		/// The org ID auth builds credentials from: GetOrgId() without the sign-in value, so what one sign-in returns never
+		/// becomes what the next one sends.
+		/// </summary>
+		internal string GetCredentialOrgId() => ResolveOrgId(includeSignIn: false);
+
+		private string ResolveOrgId(bool includeSignIn)
+		{
+			bool clientConnected = _arborMdmClient != null && _arborMdmClient.IsConnected();
+			return ResolveOrgId(_overrideOrgId, clientConnected, clientConnected ? _arborMdmClient.ServiceWrapper?.GetOrgId() : null,
+				includeSignIn ? _authService?.SignInOrgId : null, Configuration.Instance?.orgID);
+		}
+
+		/// <summary>
+		/// Abxr.GetOrgId()'s order: the app's SetOrgId() value, then the ArborXR client's when it's connected and has one, then
+		/// the org ID the backend returned at sign-in (SDK-106), then the configured one. A connected client without an org
+		/// answers as before when there's no sign-in value, which is always the case for credentials.
+		/// </summary>
+		internal static string ResolveOrgId(string overrideOrgId, bool clientConnected, string clientOrgId, string signInOrgId, string configuredOrgId)
+		{
+			if (overrideOrgId != null) return overrideOrgId;
+			if (clientConnected && !string.IsNullOrEmpty(clientOrgId)) return clientOrgId;
+			if (!string.IsNullOrEmpty(signInOrgId)) return signInOrgId;
+			if (clientConnected) return clientOrgId;
+			return configuredOrgId ?? "";
+		}
+
 		internal string GetOrgTitle() =>
 			_arborMdmClient != null && _arborMdmClient.IsConnected() ? _arborMdmClient.ServiceWrapper?.GetOrgTitle() : "";
 		

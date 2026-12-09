@@ -36,6 +36,8 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     private readonly List<(bool success, string reason)> _reports = new List<(bool, string)>();
     /// <summary>What GET config answers. Null for an empty config.</summary>
     private volatile string _configBody;
+    /// <summary>What a sign-in answers. Null for LocalRestServer's default success.</summary>
+    private volatile string _authBody;
 
     [SetUp]
     public void SetUpOffline()
@@ -44,6 +46,7 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
             Assert.Ignore("These tests drive the REST transport. Run them in the Editor.");
         _offline = false;
         _configBody = null;
+        _authBody = null;
         _reports.Clear();
         _server = new LocalRestServer { Respond = Answer };
         PointAtServer();
@@ -80,7 +83,7 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     private LocalRestServer.Answer? Answer(string path, string body)
     {
         if (_offline && path != ConfigPath) return new LocalRestServer.Answer(503);
-        if (path == AuthPath) return new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody());
+        if (path == AuthPath) return new LocalRestServer.Answer(200, _authBody ?? LocalRestServer.AuthSuccessBody());
         if (path == ConfigPath) return new LocalRestServer.Answer(200, _configBody ?? "{}");
         return null;
     }
@@ -270,18 +273,23 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     private static readonly string OrgToken = "eyJhbGciOiJIUzI1NiJ9." +
         Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"orgId\":\"org-offline-test\"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".sig";
 
+    /// <summary>A managed headset's credentials, with the sign-in policy left to the org's config.</summary>
+    private void UseOrgToken()
+    {
+        SetRuntimeAuth(new RuntimeAuthConfig { useAppTokens = true, buildType = "development", appToken = Configuration.Instance.appToken, orgToken = OrgToken });
+        AbxrSubsystem.UnitTestSsoSimulationFromConfigAllowed = false;
+    }
+
     /// <summary>A managed headset's credentials, and the org's last sign-in policy cached for them.</summary>
     private void CachePolicy(string type)
     {
-        string appToken = Configuration.Instance.appToken;
-        SetRuntimeAuth(new RuntimeAuthConfig { useAppTokens = true, buildType = "development", appToken = appToken, orgToken = OrgToken });
-        string key = OfflineSettingsCache.KeyOf(new AuthPayload { appToken = appToken, orgToken = OrgToken });
+        UseOrgToken();
+        string key = OfflineSettingsCache.KeyOf(new AuthPayload { appToken = Configuration.Instance.appToken, orgToken = OrgToken });
         AbxrSubsystem.Instance.OfflineSettingsForTesting.Save(key, new CachedOrgSettings
         {
             authMechanism = new AuthMechanism { type = type, prompt = "Sign in", domain = "" },
             automaticTelemetry = false
         });
-        AbxrSubsystem.UnitTestSsoSimulationFromConfigAllowed = false;
     }
 
     [UnityTest]
@@ -527,6 +535,38 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ended + "\"")), "It signs in again as itself.");
         Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("scored_offline")));
         Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("live_before_the_pin")), "The live session still waits for its sign-in.");
+    }
+
+    // ── The org ID offline (SDK-106) ─────────────────────────
+
+    [UnityTest]
+    public IEnumerator OfflineSignIn_GetOrgId_ReturnsTheOrgTheLastOnlineSignInReturned()
+    {
+        const string signedInOrgId = "5f0c2a4e-8d1b-4c7a-9e3f-6b2d1a0c9e8f";
+        UseOrgToken();
+        ModifyConfig("orgID", "");
+        _configBody = "{\"authMechanism\":{\"type\":\"email\",\"prompt\":\"Sign in\",\"domain\":\"\"}}";
+        _authBody = LocalRestServer.AuthSuccessBody().TrimEnd('}') + ",\"orgId\":\"" + signedInOrgId + "\"}";
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted("sam@example.com");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+        Assert.AreEqual((true, (string)null), _reports.Single());
+        Assert.AreEqual(signedInOrgId, Abxr.GetOrgId(), "Online, from the sign-in.");
+
+        Relaunch();
+        UseOrgToken();
+        ModifyConfig("orgID", "");
+        _reports.Clear();
+        Abxr.OnInputRequested = (type, prompt, domain, error) => Abxr.OnInputSubmitted("sam@example.com");
+        _offline = true;
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+
+        Assert.AreEqual((true, (string)null), _reports.Single(), "Signed in offline.");
+        Assert.IsFalse(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "Nothing reached the backend.");
+        Assert.AreEqual(signedInOrgId, Abxr.GetOrgId(), "Offline, from the last online sign-in.");
     }
 
     // ── Cached telemetry setting (D4) ────────────────────────

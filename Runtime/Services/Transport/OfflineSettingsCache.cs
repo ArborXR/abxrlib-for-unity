@@ -7,7 +7,7 @@ using Newtonsoft.Json;
 
 namespace AbxrLib.Runtime.Services.Transport
 {
-    /// <summary>What the SDK remembers of an org's config for this app, so an offline launch behaves as the last online one did.</summary>
+    /// <summary>What the SDK remembers of an org's config and sign-in for this app, so an offline launch behaves as the last online one did.</summary>
     [Serializable]
     internal sealed class CachedOrgSettings
     {
@@ -15,11 +15,16 @@ namespace AbxrLib.Runtime.Services.Transport
         public AuthMechanism authMechanism;
         /// <summary>The org's automatic telemetry setting from the last config (offline RFC D4). Null when the config didn't say.</summary>
         public bool? automaticTelemetry;
+        /// <summary>
+        /// The org ID the last online sign-in returned (SDK-106), for Abxr.GetOrgId() offline and during a re-auth. Null when
+        /// it returned none. A handed-over session's org is the launcher's, so it never replaces this.
+        /// </summary>
+        public string orgId;
     }
 
     /// <summary>
     /// The org settings an offline launch needs, per app, org and paired instance, in settings.json in the queue's folder
-    /// (offline RFC D4, D7). Cleared when the pairing is cleared or replaced. WebGL keeps nothing between launches.
+    /// (offline RFC D4, D7). Cleared when the pairing is cleared, replaced or revoked. WebGL keeps nothing between launches.
     /// Main thread only.
     /// </summary>
     internal sealed class OfflineSettingsCache
@@ -61,6 +66,25 @@ namespace AbxrLib.Runtime.Services.Transport
             if (key == null || settings == null) return;
             _stored.entries[key] = settings;
             _stored.last = key;
+            Write();
+        }
+
+        /// <summary>
+        /// Records the org ID an online sign-in as this identity returned (SDK-106), keeping the rest of its entry. The identity
+        /// doesn't become the last one: GetLast() is for the config's settings, which an org-ID-only entry doesn't have.
+        /// </summary>
+        internal void SaveOrgId(string key, string orgId)
+        {
+            if (key == null) return;
+            if (string.IsNullOrEmpty(orgId)) orgId = null;
+            var settings = Get(key);
+            if (settings == null)
+            {
+                if (orgId == null) return;
+                settings = _stored.entries[key] = new CachedOrgSettings();
+            }
+            else if (settings.orgId == orgId) return;
+            settings.orgId = orgId;
             Write();
         }
 
