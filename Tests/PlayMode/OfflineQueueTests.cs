@@ -207,6 +207,37 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator InMemory_ChunkOutWhenTheSessionEnds_DoesNotSendTheNextSessionsRecordsWithItsToken()
+    {
+        ModifyConfig("dataEntriesPerSendAttempt", 1);
+        SimulateAuth();
+        var transport = new AbxrTransportRest(AbxrSubsystem.Instance.AuthServiceForTesting, AbxrSubsystem.Instance, new MemoryRecordQueue());
+        try
+        {
+            transport.AddEvent("old_session", new Dictionary<string, string>());
+            _server.HoldResponses = true;
+            transport.ForceSend();
+            yield return WaitFor(() => _server.Bodies(DataPath).Any(b => b.Contains("\"old_session\"")), 5f);
+            Assert.AreEqual(1, _server.Bodies(DataPath).Count, "The live chunk is out.");
+
+            // The session ends with its chunk out, and the app records into the next one before it has signed in.
+            Abxr.EndSession();
+            transport.SealSession();
+            transport.AddEvent("new_session", new Dictionary<string, string>());
+            _server.HoldResponses = false;
+            yield return WaitFor(() => _server.Bodies(DataPath).Any(b => b.Contains("\"new_session\"")), 2f);
+
+            Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("\"new_session\"")),
+                "The next session's records wait for its own token, not the one the chunk that was out went under.");
+        }
+        finally
+        {
+            _server.HoldResponses = false;
+            transport.Stop();
+        }
+    }
+
+    [UnityTest]
     public IEnumerator StartNewSession_SealsTheOldSession_AndTheNewOneStartsEmpty()
     {
         _offline = true;

@@ -709,13 +709,14 @@ namespace AbxrLib.Runtime.Services.Transport
             }
 
             // The token belongs to the session that's live now. If the session ends between chunks, the next live session's
-            // records wait for its own token.
+            // records wait for its own token. In memory, ending a session clears the queue, which counts here too.
             string sessionId = null;
+            int generation = _clearGeneration;
             for (int sent = 0; sent < MaxChunksPerSend && !_stopped; sent++)
             {
                 bool more = false;
                 yield return SendLiveChunk(stream, token, secret, hasUser, sessionId, id => sessionId = id, m => more = m);
-                if (!more) yield break;
+                if (!more || generation != _clearGeneration) yield break;
             }
             SetNextSend(stream, 0);
         }
