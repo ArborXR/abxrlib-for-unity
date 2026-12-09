@@ -728,6 +728,8 @@ namespace AbxrLib.Runtime.Services.Transport
             RecordChunk chunk;
             lock (_lock) { chunk = _queue.PeekLive(stream, ChunkSize(stream)); }
             if (chunk == null) yield break;
+            // The in-memory queue (WebGL) keeps no session IDs. What it holds is the live session's, since sealing empties it.
+            chunk.SessionId ??= _authService.SessionId;
             if (expectedSessionId != null && chunk.SessionId != expectedSessionId) yield break;
             sessionId(chunk.SessionId);
             // Nothing readable in it (lines a kill left torn): acknowledge without sending.

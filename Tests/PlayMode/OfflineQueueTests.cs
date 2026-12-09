@@ -207,6 +207,30 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator InMemory_LiveUnauthorized_AsksForANewToken()
+    {
+        // WebGL's queue keeps no session IDs, so its chunks have none of their own to compare with the live session's.
+        ModifyConfig("maxCallFrequencySeconds", 0.1f);
+        _server.Respond = (path, body) => path == DataPath ? new LocalRestServer.Answer(401, "{\"detail\":\"Invalid token\"}") : Answer(path, body);
+        SimulateAuth();
+        var auth = AbxrSubsystem.Instance.AuthServiceForTesting;
+        var transport = new AbxrTransportRest(auth, AbxrSubsystem.Instance, new MemoryRecordQueue());
+        try
+        {
+            transport.AddEvent("m1", new Dictionary<string, string>());
+            transport.ForceSend();
+            yield return WaitFor(() => _server.Bodies(AuthPath).Count >= 1, 5f);
+
+            Assert.AreEqual(1, _server.Bodies(AuthPath).Count, "The 401 asks auth for a new token.");
+            StringAssert.Contains("\"sessionId\":\"" + auth.SessionId + "\"", _server.Bodies(AuthPath)[0], "The same session signs in again.");
+        }
+        finally
+        {
+            transport.Stop();
+        }
+    }
+
+    [UnityTest]
     public IEnumerator InMemory_ChunkOutWhenTheSessionEnds_DoesNotSendTheNextSessionsRecordsWithItsToken()
     {
         ModifyConfig("dataEntriesPerSendAttempt", 1);
