@@ -537,6 +537,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 signedInOnline = _signedInOnline,
                 userAuthPending = _userAuthPending,
                 userAuthSubmitted = _userAuthSubmitted,
+                userNamedByApp = SavedSignIn.NamesAUser(_offlineUserData),
                 appKey = SavedSignIn.AppKeyOf(_payload),
                 orgKey = SavedSignIn.OrgKeyOf(_payload),
                 instanceKey = SavedSignIn.InstanceKeyOf(_payload)

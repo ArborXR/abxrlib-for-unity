@@ -878,6 +878,17 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator SessionEndedAtItsPinPrompt_WithUserDataThatNamesNobody_IsNotUploaded()
+    {
+        yield return UpToThePrompt("assessmentPin", "cohort_only");
+
+        Abxr.SetUserData(null, new Dictionary<string, string> { ["cohort"] = "D" });
+        Abxr.EndSession();
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "A cohort names no learner, so the session isn't kept to upload with none.");
+    }
+
+    [UnityTest]
     public IEnumerator CachedPinPolicy_SessionEndedOfflineBeforeThePin_IsNotUploaded()
     {
         CachePolicy("assessmentPin");

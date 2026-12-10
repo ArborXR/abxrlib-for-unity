@@ -284,6 +284,22 @@ public class DurableRecordQueueTests
         Assert.AreEqual(AbxrObserver.DropReason.IdentityChanged, _dropped.Single().reason);
     }
 
+    [Test]
+    public void Load_DropsASessionKilledAtItsSignInPrompt_WhoseUserDataNamesNobody()
+    {
+        var q = NewQueue();
+        var signIn = AtItsPrompt("cohort-only");
+        signIn.userData = new Dictionary<string, string> { ["cohort"] = "D" };
+        q.SaveSignIn(signIn);
+        q.Add("cohort-only", Event("a"));
+        q.Flush();
+
+        var reloaded = NewQueue();
+
+        Assert.AreEqual(0, reloaded.PendingSessions, "lib-backend names no user from a cohort, so it would upload with no learner.");
+        Assert.AreEqual(AbxrObserver.DropReason.IdentityChanged, _dropped.Single().reason);
+    }
+
     [TestCase("answered offline", TestName = "Load_KeepsASessionKilledAtItsSignInPrompt_AfterAnOfflineAnswer")]
     [TestCase("named by the app", TestName = "Load_KeepsASessionKilledAtItsSignInPrompt_WhenTheAppNamedTheLearner")]
     [TestCase("signed in online", TestName = "Load_KeepsASessionThatSignedInOnline")]
@@ -295,7 +311,7 @@ public class DurableRecordQueueTests
         switch (how)
         {
             case "answered offline": signIn.loginType = "email"; signIn.loginValue = "sam@example.com"; break;
-            case "named by the app": signIn.userData = new Dictionary<string, string> { ["id"] = "learner-9" }; break;
+            case "named by the app": signIn.userData = new Dictionary<string, string> { ["id"] = "learner-9" }; signIn.userNamedByApp = true; break;
             case "signed in online": signIn.signedInOnline = true; break;
             case "signed in": signIn.userAuthPending = false; break;
             case "answer out": signIn.userAuthSubmitted = true; break;
