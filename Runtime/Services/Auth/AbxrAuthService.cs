@@ -488,6 +488,15 @@ namespace AbxrLib.Runtime.Services.Auth
         /// </summary>
         private bool _userAuthPending;
 
+        /// <summary>
+        /// True once a PIN, email or text answer went out for this session. If the session ends before the answer comes back,
+        /// the backend may have taken it, so the replay signs in device-only first and keeps the session only if it has a user.
+        /// </summary>
+        private bool _userAuthSubmitted;
+
+        /// <summary>An email or text answer that's out and hasn't come back yet, saved as the session's login meanwhile.</summary>
+        private string _submittedAnswer;
+
         private void MarkUserAuthPending()
         {
             if (_userAuthPending) return;
@@ -509,7 +518,8 @@ namespace AbxrLib.Runtime.Services.Auth
             if (_sessionUsedAuthHandoff) return;
             var transport = _getTransport?.Invoke();
             if (transport == null || transport.IsServiceTransport) return;
-            bool hasLogin = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
+            string login = !string.IsNullOrEmpty(_enteredAuthValue) ? _enteredAuthValue : _submittedAnswer;
+            bool hasLogin = !string.IsNullOrEmpty(login) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
             // A sign-in answer replaces _userData with the backend's, so user data set offline that AuthSucceeded hasn't
             // synced yet is kept from _offlineUserData.
             var userData = _userData != null ? new Dictionary<string, string>(_userData) : null;
@@ -522,10 +532,11 @@ namespace AbxrLib.Runtime.Services.Auth
             {
                 payload = SavedSignIn.WithoutCredentials(_payload),
                 loginType = hasLogin ? _authMechanism.type : null,
-                loginValue = hasLogin ? _enteredAuthValue : null,
+                loginValue = hasLogin ? login : null,
                 userData = userData,
                 signedInOnline = _signedInOnline,
                 userAuthPending = _userAuthPending,
+                userAuthSubmitted = _userAuthSubmitted,
                 appKey = SavedSignIn.AppKeyOf(_payload),
                 orgKey = SavedSignIn.OrgKeyOf(_payload),
                 instanceKey = SavedSignIn.InstanceKeyOf(_payload)
@@ -718,8 +729,14 @@ namespace AbxrLib.Runtime.Services.Auth
                 _authMechanism.prompt = input;
 
             IsUserAuthSubmitInFlight = true;
+            // The answer is out: a session that ends before it comes back may still have a user on the backend. An email or text
+            // answer is saved to send again; a PIN is never saved, so the mark has the replay sign in device-only instead.
+            _submittedAnswer = _authMechanism.type == "email" || _authMechanism.type == "text" ? _authMechanism.prompt : null;
+            _userAuthSubmitted = true;
+            SaveSignIn();
             _runner.StartCoroutine(AuthRequestCoroutine((success, errorMessage) =>
             {
+                _submittedAnswer = null;
                 // IsUserAuthSubmitInFlight stays set until the outcome is reported, so an app that ends the session from its
                 // OnAuthCompleted handler still gets the prompt closed (ClearAuthSession reads it).
                 // Store the entered value only for email and text so we can add it to UserData. PIN is never stored in UserData—only used as auth prompt.
@@ -1557,6 +1574,8 @@ namespace AbxrLib.Runtime.Services.Auth
             }
             _signedInOnline = !string.IsNullOrEmpty(ResponseData?.Token);
             _userAuthPending = false;
+            _userAuthSubmitted = false;
+            _submittedAnswer = null;
             SaveSignIn();
             var offlineUserData = _offlineUserData;
             _offlineUserData = null;
@@ -1666,6 +1685,8 @@ namespace AbxrLib.Runtime.Services.Auth
             _credentialsRejectedByApi = false;
             _signedInOnline = false;
             _userAuthPending = false;
+            _userAuthSubmitted = false;
+            _submittedAnswer = null;
             _offlinePromptPending = false;
             _offlineSignInReported = false;
             _offlineSignInSkipped = false;

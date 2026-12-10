@@ -812,6 +812,71 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("before_the_sign_in")));
     }
 
+    /// <summary>Opens the org's prompt and records one event; nobody answers until the test does.</summary>
+    private IEnumerator UpToThePrompt(string type, string record)
+    {
+        UseOrgToken();
+        AskFor(type);
+        bool prompted = false;
+        Abxr.OnInputRequested = (t, prompt, domain, error) => prompted = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompted, 10f);
+        Assert.IsTrue(prompted, "The prompt is up.");
+        Abxr.Event(record, null, sendTelemetry: false);
+    }
+
+    [UnityTest]
+    public IEnumerator SessionEndedWhileItsEmailAnswerWasOut_ReplaysWithTheAnswer()
+    {
+        yield return UpToThePrompt("email", "answered_as_it_ended");
+        string ended = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+
+        Abxr.OnInputSubmitted("sam@example.com");
+        Abxr.EndSession(); // before the answer comes back
+
+        Assert.AreEqual(ended, Queue.SealedSessions().Single().SessionId, "The backend may have taken the answer, so the session is kept.");
+        SimulateAuth(); // the next session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+        Assert.IsTrue(_server.Bodies(AuthPath).Count(b => b.Contains("\"sessionId\":\"" + ended + "\"") && b.Contains("sam@example.com")) >= 2,
+            "The replay sends the answer again.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("answered_as_it_ended")));
+    }
+
+    [UnityTest]
+    public IEnumerator SessionEndedWhileItsPinWasOut_UploadsUnderTheUserTheBackendKept()
+    {
+        yield return UpToThePrompt("assessmentPin", "pin_out_as_it_ended");
+        string ended = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        // lib-backend took the PIN, so a device-only sign-in of the session comes back with its LMS user.
+        _server.Respond = (path, body) => path == AuthPath && body.Contains("\"sessionId\":\"" + ended + "\"")
+            ? new LocalRestServer.Answer(200, LocalRestServer.AuthSuccessBody(userId: "lms-13"))
+            : Answer(path, body);
+
+        Abxr.OnInputSubmitted("123456");
+        Abxr.EndSession(); // before the answer comes back
+
+        Assert.AreEqual(ended, Queue.SealedSessions().Single().SessionId, "The backend may have taken the PIN, so the session is kept.");
+        SimulateAuth();
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("pin_out_as_it_ended")));
+        Assert.AreEqual(1, _server.Bodies(AuthPath).Count(b => b.Contains("123456")), "The PIN is never saved or sent again.");
+    }
+
+    [UnityTest]
+    public IEnumerator SessionEndedWhileItsPinWasOut_IsDropped_WhenTheBackendHasNoUserForIt()
+    {
+        yield return UpToThePrompt("assessmentPin", "pin_never_arrived");
+        _server.Respond = (path, body) => path == AuthPath && body.Contains("123456") ? new LocalRestServer.Answer(503) : Answer(path, body);
+
+        Abxr.OnInputSubmitted("123456");
+        Abxr.EndSession();
+        SimulateAuth();
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count);
+        Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("pin_never_arrived")), "With no user on the backend, it isn't uploaded with no learner.");
+    }
+
     [UnityTest]
     public IEnumerator CachedPinPolicy_SessionEndedOfflineBeforeThePin_IsNotUploaded()
     {

@@ -288,6 +288,7 @@ public class DurableRecordQueueTests
     [TestCase("named by the app", TestName = "Load_KeepsASessionKilledAtItsSignInPrompt_WhenTheAppNamedTheLearner")]
     [TestCase("signed in online", TestName = "Load_KeepsASessionThatSignedInOnline")]
     [TestCase("signed in", TestName = "Load_KeepsASessionWhoseSignInFinished")]
+    [TestCase("answer out", TestName = "Load_KeepsASessionKilledWhileItsPinWasOut_ForTheReplayToCheck")]
     public void Load_KeepsASessionWithAUser(string how)
     {
         var signIn = AtItsPrompt("s");
@@ -297,6 +298,7 @@ public class DurableRecordQueueTests
             case "named by the app": signIn.userData = new Dictionary<string, string> { ["id"] = "learner-9" }; break;
             case "signed in online": signIn.signedInOnline = true; break;
             case "signed in": signIn.userAuthPending = false; break;
+            case "answer out": signIn.userAuthSubmitted = true; break;
         }
         var q = NewQueue();
         q.SaveSignIn(signIn);

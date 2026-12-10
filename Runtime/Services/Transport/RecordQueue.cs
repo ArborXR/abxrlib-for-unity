@@ -186,6 +186,8 @@ namespace AbxrLib.Runtime.Services.Transport
         public bool signedInOnline;
         /// <summary>True while the org's PIN, email or text sign-in waits for an answer. Cleared once the session signs in, online or offline.</summary>
         public bool userAuthPending;
+        /// <summary>True once a PIN, email or text answer went out for this session, whatever came back. Cleared when it signs in.</summary>
+        public bool userAuthSubmitted;
         /// <summary>The app, org and app instance the session belongs to (offline RFC D6). Ids, not credentials.</summary>
         public string appKey;
         public string orgKey;
@@ -234,11 +236,17 @@ namespace AbxrLib.Runtime.Services.Transport
         internal static string InstanceKeyOf(AuthPayload p) => string.IsNullOrEmpty(p?.appInstanceToken) ? "" : p.deviceId ?? "";
 
         /// <summary>
-        /// The session ended before the PIN, email or text sign-in its org asked for, and the app didn't name a user either.
-        /// Replaying it would upload its records with no learner, so it's dropped instead (offline RFC D7).
+        /// The session ended while the PIN, email or text sign-in its org asked for waited, with no answer saved and no user the
+        /// app named. Its user can only be one the backend already has, from an answer that went out (offline RFC D7).
         /// </summary>
-        internal bool EndedBeforeItsUserSignedIn =>
+        internal bool AwaitedItsUser =>
             userAuthPending && !signedInOnline && string.IsNullOrEmpty(loginValue) && (userData == null || userData.Count == 0);
+
+        /// <summary>
+        /// <see cref="AwaitedItsUser"/>, and no answer ever went out, so the backend has no user for it either. Replaying it would
+        /// upload its records with no learner, so it's dropped instead.
+        /// </summary>
+        internal bool EndedBeforeItsUserSignedIn => AwaitedItsUser && !userAuthSubmitted;
 
         internal bool SameIdentity(string appKeyNow, string orgKeyNow, string instanceKeyNow) =>
             (appKey ?? "") == (appKeyNow ?? "") && (orgKey ?? "") == (orgKeyNow ?? "") && (instanceKey ?? "") == (instanceKeyNow ?? "");

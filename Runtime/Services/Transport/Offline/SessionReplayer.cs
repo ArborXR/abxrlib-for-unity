@@ -154,6 +154,15 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     switch (outcome.Kind)
                     {
                         case SignInKind.Success:
+                            if (signIn.AwaitedItsUser && !outcome.HasUser)
+                            {
+                                // Its PIN went out before it ended, but the backend has no user for it: the answer never got
+                                // there, or was refused. Uploaded now, it would have no learner (offline RFC D7).
+                                Logcat.Info($"Dropped offline session {session.SessionId}: {DurableRecordQueue.EndedBeforeItsUserSignedIn}");
+                                _queue.Drop(session, AbxrObserver.DropReason.IdentityChanged);
+                                keepGoing(true);
+                                yield break;
+                            }
                             token = outcome.Token;
                             secret = outcome.Secret;
                             hasUser = outcome.HasUser;
@@ -285,7 +294,8 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         {
             var signIn = session.SignIn;
             var userMechanism = UserMechanism(signIn);
-            bool deviceOnlyFirst = signIn.signedInOnline || userMechanism == null;
+            // An answer that went out before the session ended may already have named its user: a device-only sign-in keeps it.
+            bool deviceOnlyFirst = signIn.signedInOnline || signIn.userAuthSubmitted || userMechanism == null;
             SignInOutcome? withoutUser = null;
             var failure = new SignInOutcome { Kind = SignInKind.Refused };
             for (int attempt = 0; attempt < 2; attempt++)

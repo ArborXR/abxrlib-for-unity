@@ -125,6 +125,23 @@ public class SessionReplayerTests
     private static AuthTransportResult Status(long status, string body = "{\"detail\":\"no\"}", int retryAfter = 0) =>
         new AuthTransportResult(false, body, status == 401 || status == 403, status, false, retryAfter);
 
+    /// <summary>A sealed session whose PIN went out before it ended. A PIN is never saved, so there's no answer to send again.</summary>
+    private void SealedWithAPinOut(string sessionId)
+    {
+        _queue.SaveSignIn(new SavedSignIn
+        {
+            payload = new AuthPayload { sessionId = sessionId, deviceId = "device-1", buildType = "production" },
+            userAuthPending = true,
+            userAuthSubmitted = true,
+            appKey = "app-1",
+            orgKey = "org-1",
+            instanceKey = ""
+        });
+        _queue.Add(sessionId, new QueuedRecord(QueuedKind.Event, new EventPayload { name = sessionId + "-event", meta = new Dictionary<string, string>(), recordId = Guid.NewGuid().ToString() }));
+        _now = _now.AddMinutes(1);
+        _queue.SealLive();
+    }
+
     // ── Order and scope ──────────────────────────────────────
 
     [Test]
@@ -141,6 +158,31 @@ public class SessionReplayerTests
         CollectionAssert.AreEqual(new[] { ("first-event", "t1"), ("second-event", "t2") },
             _host.Uploads.Select(u => (((EventPayload)u.chunk.Records[0].Payload).name, u.token)));
         Assert.AreEqual(0, _queue.PendingSessions);
+    }
+
+    [Test]
+    public void APinThatWentOutBeforeTheSessionEnded_UploadsUnderTheUserTheBackendKept()
+    {
+        SealedWithAPinOut("pin-out");
+        _host.SignInResults.Enqueue(Token("t1", userId: "lms-13"));
+
+        Run();
+
+        Assert.IsNull(_host.SignIns.Single().authMechanism, "Device-only: the PIN isn't saved, and the backend keeps the user it took.");
+        Assert.AreEqual("t1", _host.Uploads.Single().token);
+        Assert.IsEmpty(_dropped);
+    }
+
+    [Test]
+    public void APinThatWentOutBeforeTheSessionEnded_IsDropped_WhenTheBackendHasNoUserForIt()
+    {
+        SealedWithAPinOut("pin-out");
+        _host.SignInResults.Enqueue(Token("t1"));
+
+        Run();
+
+        Assert.IsEmpty(_host.Uploads, "Uploaded now, it would have no learner (offline RFC D7).");
+        Assert.AreEqual(("pin-out", AbxrObserver.DropReason.IdentityChanged), _dropped.Single());
     }
 
     [Test]
