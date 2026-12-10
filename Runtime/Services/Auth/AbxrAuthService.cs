@@ -505,6 +505,21 @@ namespace AbxrLib.Runtime.Services.Auth
         }
 
         /// <summary>
+        /// Offline with a cached PIN policy. Online, an MDM SSO identity would skip the PIN and name the session's user, so its
+        /// claims are saved with the session for the replay to name the same user. Otherwise the session waits on a PIN.
+        /// </summary>
+        private void WaitForThePinOffline()
+        {
+            if (!SsoIdentitySkipsTheSignIn())
+            {
+                MarkUserAuthPending();
+                return;
+            }
+            _userData ??= new Dictionary<string, string>();
+            if (MergeSsoAccessTokenIntoUserData(_userData)) SaveSignIn();
+        }
+
+        /// <summary>
         /// Saves the live session's sign-in without credentials, so the session can be signed in again if it ends before
         /// its records are sent: at session start, on a login answer, on SetUserData, when the sign-in waits on an answer,
         /// after device auth, and in AuthSucceeded.
@@ -904,7 +919,7 @@ namespace AbxrLib.Runtime.Services.Auth
                         if (TryStartOfflineSignIn()) return;
                         reportedRetrying = true;
                         bool pin = CachedPolicyIsPin();
-                        if (pin) MarkUserAuthPending();
+                        if (pin) WaitForThePinOffline();
                         OnFailed?.Invoke(pin ? PinNeedsConnectionMessage : message);
                     }
                     catch (Exception ex) { Logcat.Error($"An OnAuthCompleted handler threw while device authentication was retrying: {ex}"); }
@@ -1267,15 +1282,7 @@ namespace AbxrLib.Runtime.Services.Auth
         /// </summary>
         private bool TryCompleteUserAuthUsingMdmSsoIdentity()
         {
-            if (Configuration.Instance != null && Configuration.Instance.enableLearnerLauncherMode)
-                return false;
-            if (!Abxr.GetIsAuthenticated()) return false;
-            string token = Abxr.GetAccessToken();
-            if (string.IsNullOrWhiteSpace(token)) return false;
-            var payload = Utils.TryDecodeJwtPayload(token);
-            if (payload == null || payload.Count == 0) return false;
-            if (!JwtPayloadHasUsableIdentity(payload)) return false;
-
+            if (!SsoIdentitySkipsTheSignIn()) return false;
             if (ResponseData == null) return false;
             ResponseData.UserData ??= new Dictionary<string, string>();
             if (!MergeSsoAccessTokenIntoUserData(ResponseData.UserData))
@@ -1288,6 +1295,21 @@ namespace AbxrLib.Runtime.Services.Auth
             _ssoUserDataMergedBeforeAuthSucceeded = true;
             Logcat.Info("MDM SSO user identity applied; skipping auth mechanism prompt (GET config authMechanism ignored for this session).");
             return true;
+        }
+
+        /// <summary>
+        /// An MDM SSO identity that <see cref="TryCompleteUserAuthUsingMdmSsoIdentity"/> would sign the session in with instead of
+        /// asking: learner launcher mode off, and an SSO access token with usable identity claims.
+        /// </summary>
+        private static bool SsoIdentitySkipsTheSignIn()
+        {
+            if (Configuration.Instance != null && Configuration.Instance.enableLearnerLauncherMode)
+                return false;
+            if (!Abxr.GetIsAuthenticated()) return false;
+            string token = Abxr.GetAccessToken();
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            var payload = Utils.TryDecodeJwtPayload(token);
+            return payload != null && payload.Count > 0 && JwtPayloadHasUsableIdentity(payload);
         }
 
         /// <summary>

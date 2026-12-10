@@ -904,6 +904,32 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator CachedPinPolicy_SessionEndedOffline_OnAnSsoHeadset_UploadsAsTheSsoUser()
+    {
+        CachePolicy("assessmentPin");
+        // MDM SSO, which skips the PIN online and names the session's user.
+        AbxrSubsystem.UnitTestSsoSimulationFromConfigAllowed = true;
+        ModifyConfig("unitTestConfigEnabled", true);
+        ModifyConfig("unitTestSsoAccessToken", UnitTestSsoJwtBuilder.MinimalIdentityJwt());
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: A connection is needed to sign in with a PIN.")));
+        _offline = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+        string ended = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Abxr.Event("sso_offline", null, sendTelemetry: false);
+
+        Abxr.EndSession();
+
+        Assert.AreEqual(ended, Queue.SealedSessions().Single().SessionId, "Online, SSO would have skipped the PIN, so the session has a user.");
+        _offline = false;
+        SimulateAuth();
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+        Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ended + "\"") && b.Contains("abxr-sso-unit-test@example.com")),
+            "The replay names the SSO user.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("sso_offline")));
+    }
+
+    [UnityTest]
     public IEnumerator SessionEndedAtItsPinPrompt_AfterTheAppNamedTheLearner_UploadsAsThatLearner()
     {
         UseOrgToken();
