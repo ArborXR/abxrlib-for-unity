@@ -60,7 +60,7 @@ Developers can implement their own backend services by following the ABXR protoc
 2. Select the '+' dropdown and choose **'Add package from git URL'**.
 3. Use the GitHub repo URL:
    ```
-   https://github.com/ArborXR/abxrlib-for-unity.git
+   https://github.com/ArborXR/abxrlib-for-unity.git#v3.1.0
    ```
 4. Once imported, you will see `Analytics for XR` in your Unity toolbar.
 5. If Unity asks whether to enable the native platform backends for the new input system, either answer works. AbxrLib depends on the Input System package, which is why Unity asks, but AbxrLib itself reads no input through it, and its optional sign-in UI works with the Input System, the Input Manager (old), or both. **Yes** enables the backends and restarts the Editor; **No** leaves your input settings as they are. The Setup Wizard stays blank behind the prompt until you answer.
@@ -107,7 +107,17 @@ The prompts take taps and clicks only through an `EventSystem`, and a new scene 
 >
 > 3.0 also adds passcode pairing, `AbxrObserver`, and the `AbxrUi` registry and its interfaces. The [3.0.0 release notes](https://github.com/ArborXR/abxrlib-for-unity/releases/tag/v3.0.0) list the rest, including behavior changes such as device authentication retrying instead of giving up.
 >
-> One deprecation: `enableArborInsightsClient` is now `[Obsolete]`. The Insights device service it turns on is being removed, and from 3.1 the setting does nothing. Leave it as it is; nothing changes in 3.0.
+> One deprecation: `enableArborInsightsClient` is now `[Obsolete]`. The Insights device service it turns on is being removed in a later release, after which the setting does nothing. Leave it as it is; it still works in 3.0 and 3.1.
+
+> **Upgrading from 3.0?** No API changes, but headsets and desktop now keep data offline (see [Offline Capture](#offline-capture)), which changes five things:
+>
+> 1. `EndSession`, `StartNewSession` and quitting no longer drop what the session couldn't send. It waits on disk and uploads later as that session. `DropReason.SessionEnded` now happens only on WebGL.
+> 2. `Abxr.ClearPairing()` also deletes the offline backlog. To delete queued data without unpairing, call `Abxr.ClearQueuedData()`.
+> 3. A PIN sign-in needs a connection. Offline, `OnAuthCompleted(false, "A connection is needed to sign in with a PIN.")` fires and the PIN pad appears once the device is online. An email or text sign-in works offline.
+> 4. Storage written while the session signs in is kept and uploads with it; 3.0 dropped it with `DropReason.NotAuthenticated`. Offline, `StorageGetEntry` returns null, so don't write a default over a null read: it would upload later and replace what's on the server.
+> 5. On a headset's first launch, automatic telemetry waits for the org's config, then follows the org's setting.
+>
+> `GetOrgId()` now returns the organization the app signed in to on headsets without the ArborXR client, and uploads keep going while `Time.timeScale` is 0. The [3.1.0 release notes](https://github.com/ArborXR/abxrlib-for-unity/releases/tag/v3.1.0) list the rest.
 
 ---
 
@@ -255,9 +265,28 @@ void OnRecordsSent(AbxrObserver.SendResult result)
 ```
 
 - Both events are raised on the main thread, in release builds too. With no handler attached, the SDK does no extra work.
-- A record that isn't kept says why in `DropReason`: `NotRecording` (unpaired, no pairing prompt open), `QueueFull`, or for storage `NotAuthenticated` or `NoUser`.
-- REST reports one result per batch. A failed batch is usually queued again, so a record can report `Failed` and later `Sent`; treat the latest result as its status. In this version, a batch that fails as the session ends (`EndSession`, or the app quitting) isn't queued again, and records lost after they were queued report `Dropped` with `SessionEnded` or `QueueFull`. A later version may keep unsent records past the session end, so don't treat session end as the point every record has its final result. The exception: records sent through the Insights device service (`app.xrdi.client`, Android only, when it's installed) get no send result, because the service sends them itself. Records still queued when the SDK switches to it at startup are never sent and get no result either.
+- A record that isn't kept says why in `DropReason`: `NotRecording` (unpaired, no pairing prompt open), `TelemetryOff` (the org turned telemetry off), `QueueFull` (the offline queue is at its disk budget, or on WebGL a queue is full), or for storage `NotAuthenticated` (no sign-in under way, or before sign-in through the Insights device service) or `NoUser` (user scope in a session that signed in without a user, reported when it signs in for a write made before).
+- REST reports one result per batch. A batch that fails (offline, a timeout, a server error) stays queued, so a record can report `Failed` and later `Sent`; treat the latest result as its status. A record the backend refuses is dropped on its own as `Rejected`, and the rest of its batch is sent.
+- Ending a session (`EndSession`, `StartNewSession`, or the app quitting) keeps what it didn't send: it waits on disk and uploads as that session once the device is online and the app has signed the device in, without waiting for a PIN or email. Records lost after they were queued report `Dropped` with `Revoked`, `Cleared` (`ClearPairing` or `Abxr.ClearQueuedData()`), or `Rejected` (the backend refused the record). Records an earlier run queued, and a session the SDK deletes from disk later (`Retention`, `IdentityChanged`, or a sign-in refused on three launches), get no result here, since observer ids last one app run; watch `Abxr.OnUploadStatusChanged` for those. On WebGL nothing is kept: ending a session drops its records as `SessionEnded`, and a batch that fails as the session ends isn't queued again. The exception: records sent through the Insights device service (`app.xrdi.client`, Android only, when it's installed) get no send result, because the service sends them itself. Records still queued when the SDK switches to it at startup are never sent and get no result either.
 - Records never carry tokens or secrets.
+
+### Offline Capture
+
+On headsets and desktop, the SDK keeps what it records in files in the app's private storage until the backend accepts it, grouped by session. It adds no library to your build. A session recorded offline, or ended before it could send everything, is signed in again as itself and uploaded once the device is online and the app has signed the device in, without waiting for a PIN or email. WebGL stays online-only.
+
+- **Ending a session keeps its data.** `EndSession`, `StartNewSession` and quitting close the session; its records upload later. Queued data is deleted only by a revoked or cleared pairing, `Abxr.ClearQueuedData()`, the limits below, or a backend that refuses the session's sign-in on three launches. A session recorded as a different app, organization or paired instance than the one online now is dropped instead of uploaded. So is what an app hasn't sent of a session a launcher handed to it (auth handoff): only the launcher can sign that session in again, so it's dropped when the session ends, as in 3.0.
+- **Signing in offline.** When the org's last config asked for an email or text sign-in, the person can sign in offline: `OnAuthCompleted(true)` fires, the session records, and the answer is sent once the device is online. If the backend accepts it, there's no second `OnAuthCompleted`; if it refuses it, `OnAuthCompleted(false)` fires and the prompt appears again. A PIN needs a connection: offline, `OnAuthCompleted(false, "A connection is needed to sign in with a PIN.")` fires and the PIN pad appears once the device is online.
+- **LMS results.** Only a PIN sign-in links a session to an LMS, so a session that starts offline never reports to one. A session that signed in with a PIN and then lost its connection still does: its results reach the LMS when it uploads, even on a later launch that's still waiting for a new PIN. LTI grades are posted as they arrive; SCORM picks them up the next time the learner opens the activity.
+- **Naming the learner offline.** `SetUserData` and `SetUserId` work while device authentication is still retrying offline: the user data is saved with the session and sent when it uploads.
+- **Storage offline.** `StorageSetEntry` and `StorageSetDefaultEntry` are kept with the session while it signs in, offline included, and upload with it. With no sign-in under way (after `EndSession`, before `StartAuthentication`), a write is dropped with `DropReason.NotAuthenticated`, since it would go to whoever signs in next. A `KeepLatest` entry that uploads late doesn't replace one saved since. A `User` entry goes to the user the session signs in as; if it signs in without one (guest access, or no sign-in), the entry is dropped with `DropReason.NoUser`. Reading (`StorageGetEntry`) and removing (`StorageRemoveEntry`) still need a connection: offline, a read returns null and a remove is ignored. Offline, a null read doesn't mean nothing is saved, so don't write a default over it: the default uploads later as the newest value and replaces what's on the server.
+- **Automatic telemetry** follows both `enableAutomaticTelemetry` and the org's setting from its last config. On a headset's first launch, it waits for the config. When the org turns telemetry off, `Abxr.Telemetry` records aren't kept either; the observer reports them with `DropReason.TelemetryOff`.
+- **Limits.** `Offline Retention Days` (default 30, up to 90) and `Offline Disk Budget MB` (default 50) in the AbxrLib config. Over the budget, the oldest telemetry goes first, then the oldest sessions.
+- **Upload progress.** `Abxr.GetUploadStatus()`, `Abxr.GetPendingUploadCount()` and `Abxr.OnUploadStatusChanged` say what's waiting, for example to tell someone it's safe to turn the headset off.
+
+```csharp
+Abxr.OnUploadStatusChanged += status =>
+    uploadLabel.text = status.AllUploaded ? "All data uploaded" : $"{status.PendingRecords} records waiting to upload";
+```
 
 ---
 

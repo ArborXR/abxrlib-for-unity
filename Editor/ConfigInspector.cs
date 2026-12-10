@@ -282,6 +282,10 @@ namespace AbxrLib.Editor
             config.pruneSentItemsOlderThanHours = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(
                 "Prune Sent Items Older Than (hours)", "0 = Infinite, i.e. Never Prune"), config.pruneSentItemsOlderThanHours), 0, 8760);
             config.maximumCachedItems = Mathf.Clamp(EditorGUILayout.IntField("Maximum Cached Items", config.maximumCachedItems), 10, 10000);
+            config.offlineRetentionDays = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(
+                "Offline Retention Days", "Days a session recorded offline is kept on the device waiting to upload (1 to 90). Older sessions are deleted."), config.offlineRetentionDays), 1, 90);
+            config.offlineDiskBudgetMB = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(
+                "Offline Disk Budget MB", "Disk space the offline queue may use, in MB. Over it, the oldest telemetry is deleted first, then the oldest sessions."), config.offlineDiskBudgetMB), 5, 2048);
 
             const string AdvancedArborXRKey = "AbxrLib.ConfigInspector.AdvancedArborXRSettings";
             bool showAdvanced = EditorPrefs.GetBool(AdvancedArborXRKey, false);
@@ -291,7 +295,7 @@ namespace AbxrLib.Editor
             if (showAdvanced)
             {
                 EditorGUI.indentLevel++;
-#pragma warning disable CS0618 // Obsolete, but still editable until 3.1 makes it a no-op.
+#pragma warning disable CS0618 // Obsolete, but still editable until a later release makes it a no-op (SDK-69).
                 config.enableArborInsightsClient = EditorGUILayout.Toggle(new GUIContent(
                     "Enable ArborInsightsClient", "When enabled, the app will use the ArborInsightsClient device APK for auth and data on Android when installed. When disabled, only REST/cloud is used."), config.enableArborInsightsClient);
 #pragma warning restore CS0618
@@ -412,6 +416,8 @@ namespace AbxrLib.Editor
                 config.pruneSentItemsOlderThanHours = defaultConfig.pruneSentItemsOlderThanHours;
                 config.maximumCachedItems = defaultConfig.maximumCachedItems;
                 config.retainLocalAfterSent = defaultConfig.retainLocalAfterSent;
+                config.offlineRetentionDays = defaultConfig.offlineRetentionDays;
+                config.offlineDiskBudgetMB = defaultConfig.offlineDiskBudgetMB;
                 config.maxDictionarySize = defaultConfig.maxDictionarySize;
 #pragma warning disable CS0618
                 config.enableArborInsightsClient = defaultConfig.enableArborInsightsClient;

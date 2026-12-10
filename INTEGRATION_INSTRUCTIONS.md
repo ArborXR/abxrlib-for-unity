@@ -23,7 +23,7 @@ Do not reference or rely on files outside this package or the Developer Portal. 
 ### 2.1 Install the package
 
 1. In Unity: **Window → Package Manager → Add package from git URL**
-2. URL: `https://github.com/ArborXR/abxrlib-for-unity.git`
+2. URL: `https://github.com/ArborXR/abxrlib-for-unity.git#v3.1.0`
 3. After import, **Analytics for XR** appears in the menu; configuration is under **Analytics for XR → Configuration**.
 4. The **AbxrLib Setup** wizard opens automatically once the package finishes installing (credentials → project setup → first events). It writes to the same config asset as **Analytics for XR → Configuration**, so the steps below can be done in either place. Reopen it with **Analytics for XR → Setup Wizard**.
 
@@ -56,7 +56,7 @@ Use **app token** and **org token** for authentication. In **Analytics for XR �
 
 ### 2.3 Optional: Android + ArborInsightsClient
 
-The **Enable ArborInsightsClient** setting (Analytics for XR → Configuration → Advanced, on by default) routes authentication and data through the device-side ArborInsightsClient service where that service is present, and falls back to REST everywhere else — so the setting is safe to leave on. The setting is **deprecated**: the ArborInsightsClient service was never released and is being removed, and from 3.1 the setting does nothing. There is nothing to install; leave it as it is.
+The **Enable ArborInsightsClient** setting (Analytics for XR → Configuration → Advanced, on by default) routes authentication and data through the device-side ArborInsightsClient service where that service is present, and falls back to REST everywhere else — so the setting is safe to leave on. The setting is **deprecated**: the ArborInsightsClient service was never released and is being removed in a later release, after which the setting does nothing. It still works in 3.1. There is nothing to install; leave it as it is.
 
 ---
 
@@ -150,7 +150,7 @@ Use the same logical id (e.g. employee id) as the primary id when it clearly ide
 **StartNewSession()** clears all auth state (including user data) and then runs fresh authentication. So:
 
 - **Wrong:** `SetUserData(...)` then `StartNewSession()` – the user data is cleared before the new session uses it.
-- **Right (new session on login):** Call `StartNewSession()` first; in your **OnAuthCompleted** handler, when auth succeeds, call `SetUserData(...)` and `Register(...)` so the new session is tied to the logged-in user.
+- **Right (new session on login):** Call `StartNewSession()` first; in your **OnAuthCompleted** handler, when auth succeeds, call `SetUserData(...)` and `Register(...)` so the new session is tied to the logged-in user. Offline, the handler gets `false` while the SDK retries: call `SetUserData(...)` then too, and the user data is saved with the session and sent when it uploads.
 - **Right (same session, only identify):** Call only `SetUserData(...)` and `Register(...)`; do **not** call `StartNewSession()`.
 
 ---
@@ -234,7 +234,7 @@ Use this to implement or audit an integration.
 
 ### Installation and config
 
-- [ ] Package added via git URL (or local path). Optionally pin to a tag for reproducible builds (e.g. `#v3.0.0` in the package URL).
+- [ ] Package added via the git URL pinned to a release tag (`#v3.1.0`), or a local path.
 - [ ] **Analytics for XR → Configuration** has **App Token** set; no **Org Token** saved, so the dynamic org token is used, unless the project is already on production_custom (or legacy credentials if still using app ID/org ID/auth secret).
 - [ ] Production builds do not embed org token or long-lived secrets unless required for a single-customer deployment.
 - [ ] Sign-in UI decided: **World-Space UI** sample imported, **or** `Abxr.OnInputRequested` handled by the app (§2.1a). One of the two is required for PIN or email auth to complete.
