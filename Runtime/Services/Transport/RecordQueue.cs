@@ -184,6 +184,8 @@ namespace AbxrLib.Runtime.Services.Transport
         public Dictionary<string, string> userData;
         /// <summary>True once the backend accepted a sign-in for this session, so it already knows its user.</summary>
         public bool signedInOnline;
+        /// <summary>True while the org's PIN, email or text sign-in waits for an answer. Cleared once the session signs in, online or offline.</summary>
+        public bool userAuthPending;
         /// <summary>The app, org and app instance the session belongs to (offline RFC D6). Ids, not credentials.</summary>
         public string appKey;
         public string orgKey;
@@ -230,6 +232,13 @@ namespace AbxrLib.Runtime.Services.Transport
 
         /// <summary>The paired app instance (its id is the device id in paired mode). Empty when not paired.</summary>
         internal static string InstanceKeyOf(AuthPayload p) => string.IsNullOrEmpty(p?.appInstanceToken) ? "" : p.deviceId ?? "";
+
+        /// <summary>
+        /// The session ended before the PIN, email or text sign-in its org asked for, and the app didn't name a user either.
+        /// Replaying it would upload its records with no learner, so it's dropped instead (offline RFC D7).
+        /// </summary>
+        internal bool EndedBeforeItsUserSignedIn =>
+            userAuthPending && !signedInOnline && string.IsNullOrEmpty(loginValue) && (userData == null || userData.Count == 0);
 
         internal bool SameIdentity(string appKeyNow, string orgKeyNow, string instanceKeyNow) =>
             (appKey ?? "") == (appKeyNow ?? "") && (orgKey ?? "") == (orgKeyNow ?? "") && (instanceKey ?? "") == (instanceKeyNow ?? "");

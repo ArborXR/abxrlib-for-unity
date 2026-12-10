@@ -785,6 +785,72 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
         Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("live_before_the_pin")), "The live session still waits for its sign-in.");
     }
 
+    // ── A session that ends before its user signs in (offline RFC D7) ──
+
+    private void AskFor(string type) =>
+        _configBody = "{\"authMechanism\":{\"type\":\"" + type + "\",\"prompt\":\"Sign in\",\"domain\":\"\"}}";
+
+    [UnityTest]
+    public IEnumerator SessionEndedAtItsSignInPrompt_WithNoUser_IsNotUploaded(
+        [Values("assessmentPin", "email")] string type, [Values("EndSession", "killed")] string how)
+    {
+        UseOrgToken();
+        AskFor(type);
+        bool prompted = false;
+        Abxr.OnInputRequested = (t, prompt, domain, error) => prompted = true; // nobody answers
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompted, 10f);
+        Assert.IsTrue(prompted, "The prompt is up.");
+        Abxr.Event("before_the_sign_in", null, sendTelemetry: false);
+
+        if (how == "EndSession") Abxr.EndSession();
+        Relaunch();
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Dropped: replayed, it would upload with no learner, and 3.0 sent nothing before sign-in.");
+        SimulateAuth(); // the next session's sign-in would start a replay
+        yield return new WaitForSecondsRealtime(1f);
+        Assert.IsFalse(_server.Bodies(DataPath).Any(b => b.Contains("before_the_sign_in")));
+    }
+
+    [UnityTest]
+    public IEnumerator CachedPinPolicy_SessionEndedOfflineBeforeThePin_IsNotUploaded()
+    {
+        CachePolicy("assessmentPin");
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: A connection is needed to sign in with a PIN.")));
+        _offline = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 10f);
+        Abxr.Event("offline_before_the_pin", null, sendTelemetry: false);
+
+        Abxr.EndSession();
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "A PIN session that never got its PIN isn't kept to upload with no learner.");
+    }
+
+    [UnityTest]
+    public IEnumerator SessionEndedAtItsPinPrompt_AfterTheAppNamedTheLearner_UploadsAsThatLearner()
+    {
+        UseOrgToken();
+        AskFor("assessmentPin");
+        bool prompted = false;
+        Abxr.OnInputRequested = (t, prompt, domain, error) => prompted = true; // nobody answers
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompted, 10f);
+        string ended = AbxrSubsystem.Instance.AuthServiceForTesting.SessionId;
+        Abxr.SetUserData("learner-9");
+        Abxr.Event("named_before_the_pin", null, sendTelemetry: false);
+
+        Abxr.EndSession();
+        Assert.AreEqual(ended, Queue.SealedSessions().Single().SessionId, "The app named the learner, so it's kept.");
+        SimulateAuth(); // the next session's sign-in proves the connection
+        yield return WaitFor(() => Queue.SealedSessions().Count == 0, 10f);
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "Replayed and deleted.");
+        Assert.IsTrue(_server.Bodies(AuthPath).Any(b => b.Contains("\"sessionId\":\"" + ended + "\"") && b.Contains("\"type\":\"custom\"") && b.Contains("learner-9")),
+            "It signs in again as the learner the app named.");
+        Assert.IsTrue(_server.Bodies(DataPath).Any(b => b.Contains("named_before_the_pin")));
+    }
+
     // ── The org ID offline (SDK-106) ─────────────────────────
 
     [UnityTest]

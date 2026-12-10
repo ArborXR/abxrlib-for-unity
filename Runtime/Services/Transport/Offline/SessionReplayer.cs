@@ -119,11 +119,12 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
                     yield break;
             }
             var signIn = session.SignIn;
-            if (signIn?.payload == null)
+            string unreplayable = DurableRecordQueue.WhyItCantBeReplayed(signIn);
+            if (unreplayable != null)
             {
-                // Records from a launch where nothing ever signed in (killed in its first frames, or auth never started), or
-                // from a session a launcher handed over.
-                Logcat.Info($"Dropped offline session {session.SessionId}: {DurableRecordQueue.NoSignInOfItsOwn}");
+                // Records from a launch where nothing ever signed in (killed in its first frames, or auth never started), from
+                // a session a launcher handed over, or from one that ended at its org's sign-in prompt with no user.
+                Logcat.Info($"Dropped offline session {session.SessionId}: {unreplayable}");
                 _queue.Drop(session, AbxrObserver.DropReason.IdentityChanged);
                 keepGoing(true);
                 yield break;

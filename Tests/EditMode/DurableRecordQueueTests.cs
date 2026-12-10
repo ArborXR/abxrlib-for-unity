@@ -249,6 +249,66 @@ public class DurableRecordQueueTests
         Assert.AreEqual(AbxrObserver.DropReason.IdentityChanged, _dropped.Single().reason);
     }
 
+    /// <summary>A sign-in saved while the org's PIN, email or text prompt waited for an answer.</summary>
+    private static SavedSignIn AtItsPrompt(string sessionId)
+    {
+        var signIn = SignIn(sessionId);
+        signIn.userAuthPending = true;
+        return signIn;
+    }
+
+    [Test]
+    public void ASessionEndedAtItsSignInPrompt_WithNoUser_IsDroppedWhenSealed()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(AtItsPrompt("at-the-pin"));
+        q.Add("at-the-pin", Event("a"));
+
+        q.SealLive();
+
+        Assert.AreEqual(0, q.PendingSessions, "Replayed, it would upload with no learner (offline RFC D7).");
+        Assert.AreEqual(("at-the-pin", 1, AbxrObserver.DropReason.IdentityChanged), _dropped.Single());
+    }
+
+    [Test]
+    public void Load_DropsASessionKilledAtItsSignInPrompt_WithNoUser()
+    {
+        var q = NewQueue();
+        q.SaveSignIn(AtItsPrompt("killed-at-the-pin"));
+        q.Add("killed-at-the-pin", Event("a"));
+        q.Flush();
+
+        var reloaded = NewQueue();
+
+        Assert.AreEqual(0, reloaded.PendingSessions);
+        Assert.AreEqual(AbxrObserver.DropReason.IdentityChanged, _dropped.Single().reason);
+    }
+
+    [TestCase("answered offline", TestName = "Load_KeepsASessionKilledAtItsSignInPrompt_AfterAnOfflineAnswer")]
+    [TestCase("named by the app", TestName = "Load_KeepsASessionKilledAtItsSignInPrompt_WhenTheAppNamedTheLearner")]
+    [TestCase("signed in online", TestName = "Load_KeepsASessionThatSignedInOnline")]
+    [TestCase("signed in", TestName = "Load_KeepsASessionWhoseSignInFinished")]
+    public void Load_KeepsASessionWithAUser(string how)
+    {
+        var signIn = AtItsPrompt("s");
+        switch (how)
+        {
+            case "answered offline": signIn.loginType = "email"; signIn.loginValue = "sam@example.com"; break;
+            case "named by the app": signIn.userData = new Dictionary<string, string> { ["id"] = "learner-9" }; break;
+            case "signed in online": signIn.signedInOnline = true; break;
+            case "signed in": signIn.userAuthPending = false; break;
+        }
+        var q = NewQueue();
+        q.SaveSignIn(signIn);
+        q.Add("s", Event("a"));
+        q.Flush();
+
+        var reloaded = NewQueue();
+
+        Assert.AreEqual(1, reloaded.PendingSessions, "It has a user to upload under.");
+        Assert.IsEmpty(_dropped);
+    }
+
     [Test]
     public void Load_SealsASessionTheAppWasKilledIn_AndKeepsItsRecords()
     {

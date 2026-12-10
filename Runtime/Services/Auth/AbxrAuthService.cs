@@ -482,8 +482,23 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _signedInOnline;
 
         /// <summary>
+        /// True from when the org's PIN, email or text sign-in waits for an answer (its prompt opened, or offline with a
+        /// cached PIN policy) until the session signs in. A session that ends first with no user the app named isn't
+        /// replayed (offline RFC D7), as 3.0 sent nothing before sign-in.
+        /// </summary>
+        private bool _userAuthPending;
+
+        private void MarkUserAuthPending()
+        {
+            if (_userAuthPending) return;
+            _userAuthPending = true;
+            SaveSignIn();
+        }
+
+        /// <summary>
         /// Saves the live session's sign-in without credentials, so the session can be signed in again if it ends before
-        /// its records are sent: at session start, on a login answer, on SetUserData, after device auth, and in AuthSucceeded.
+        /// its records are sent: at session start, on a login answer, on SetUserData, when the sign-in waits on an answer,
+        /// after device auth, and in AuthSucceeded.
         /// </summary>
         private void SaveSignIn()
         {
@@ -510,6 +525,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 loginValue = hasLogin ? _enteredAuthValue : null,
                 userData = userData,
                 signedInOnline = _signedInOnline,
+                userAuthPending = _userAuthPending,
                 appKey = SavedSignIn.AppKeyOf(_payload),
                 orgKey = SavedSignIn.OrgKeyOf(_payload),
                 instanceKey = SavedSignIn.InstanceKeyOf(_payload)
@@ -615,6 +631,7 @@ namespace AbxrLib.Runtime.Services.Auth
         {
             if (online) _offlinePromptPending = false;
             _inputRequestPending = true;
+            MarkUserAuthPending();
             OnInputRequested?.Invoke(_authMechanism.type, _authMechanism.prompt, _authMechanism.domain, firstAttempt ? "" : "Authentication Failed");
         }
         
@@ -684,6 +701,7 @@ namespace AbxrLib.Runtime.Services.Auth
                     _enteredAuthValue += "@" + _authMechanism.domain;
             }
             _offlineSignInReported = true;
+            _userAuthPending = false;
             SaveSignIn();
             AbxrUi.AuthUi?.Hide();
             Logcat.Info("Signed in offline. The session records now and uploads once the device is online.");
@@ -867,7 +885,9 @@ namespace AbxrLib.Runtime.Services.Auth
                         // was reported false, so a refusal later still reports it.
                         if (TryStartOfflineSignIn()) return;
                         reportedRetrying = true;
-                        OnFailed?.Invoke(CachedPolicyIsPin() ? PinNeedsConnectionMessage : message);
+                        bool pin = CachedPolicyIsPin();
+                        if (pin) MarkUserAuthPending();
+                        OnFailed?.Invoke(pin ? PinNeedsConnectionMessage : message);
                     }
                     catch (Exception ex) { Logcat.Error($"An OnAuthCompleted handler threw while device authentication was retrying: {ex}"); }
                 }));
@@ -1536,6 +1556,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 _userData = new Dictionary<string, string>(ResponseData.UserData);
             }
             _signedInOnline = !string.IsNullOrEmpty(ResponseData?.Token);
+            _userAuthPending = false;
             SaveSignIn();
             var offlineUserData = _offlineUserData;
             _offlineUserData = null;
@@ -1644,6 +1665,7 @@ namespace AbxrLib.Runtime.Services.Auth
             _userData = null;
             _credentialsRejectedByApi = false;
             _signedInOnline = false;
+            _userAuthPending = false;
             _offlinePromptPending = false;
             _offlineSignInReported = false;
             _offlineSignInSkipped = false;
