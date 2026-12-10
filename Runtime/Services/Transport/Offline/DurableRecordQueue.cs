@@ -166,15 +166,6 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         /// <summary>Why a session with no saved sign-in is dropped, for the log.</summary>
         internal const string NoSignInOfItsOwn = "it has no sign-in of its own (it never signed in, or a launcher handed it over), so it can't be signed in again.";
 
-        /// <summary>Why a session that ended before its user signed in is dropped (<see cref="SavedSignIn.EndedBeforeItsUserSignedIn"/>), for the log.</summary>
-        internal const string EndedBeforeItsUserSignedIn = "it ended before the PIN, email or text sign-in its organization asks for, and the app named no user, so it would upload with no learner.";
-
-        /// <summary>The log line for a session dropped because it can't be signed in again as the session it was, or null when it can.</summary>
-        internal static string WhyItCantBeReplayed(SavedSignIn signIn) =>
-            signIn?.payload == null ? NoSignInOfItsOwn
-            : signIn.EndedBeforeItsUserSignedIn ? EndedBeforeItsUserSignedIn
-            : null;
-
         public bool IsDurable => true;
 
         internal IQueueStore Store => _store;
@@ -495,15 +486,13 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
 
         /// <summary>
         /// A session nothing signed in for (auth never started: unpaired with no prompt, or ended or killed first) can't
-        /// be signed in again, and neither can one a launcher handed over, which saves no sign-in. One that ended at its
-        /// org's PIN, email or text prompt with no user the app named would upload with no learner. So each is dropped now
+        /// be signed in again, and neither can one a launcher handed over, which saves no sign-in. So it's dropped now
         /// rather than counted as waiting to upload. True when it was dropped.
         /// </summary>
         private bool DropIfNeverSignedIn(StoredSession session)
         {
-            string why = WhyItCantBeReplayed(session.SignIn);
-            if (why == null) return false;
-            Logcat.Info($"Dropped offline session {session.SessionId}: {why}");
+            if (session.SignIn?.payload != null) return false;
+            Logcat.Info($"Dropped offline session {session.SessionId}: {NoSignInOfItsOwn}");
             Drop(session, AbxrObserver.DropReason.IdentityChanged);
             return true;
         }

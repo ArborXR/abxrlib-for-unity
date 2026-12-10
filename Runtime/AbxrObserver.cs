@@ -49,7 +49,7 @@ public static class AbxrObserver
 		Cleared,
 		/// <summary>The backend refused the record, or refused to sign in its session on three launches.</summary>
 		Rejected,
-		/// <summary>The session was recorded as a different app, organization or paired instance than the one uploading, never signed in, was handed over by a launcher, or ended before the PIN, email or text sign-in its organization asks for with no user the app named.</summary>
+		/// <summary>The session was recorded as a different app, organization or paired instance than the one uploading, never signed in, or was handed over by a launcher.</summary>
 		IdentityChanged,
 		/// <summary>The organization turned telemetry off, so Abxr.Telemetry records aren't kept.</summary>
 		TelemetryOff

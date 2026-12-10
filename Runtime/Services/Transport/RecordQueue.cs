@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using AbxrLib.Runtime.Core;
 using AbxrLib.Runtime.Types;
 using Newtonsoft.Json;
@@ -185,12 +184,6 @@ namespace AbxrLib.Runtime.Services.Transport
         public Dictionary<string, string> userData;
         /// <summary>True once the backend accepted a sign-in for this session, so it already knows its user.</summary>
         public bool signedInOnline;
-        /// <summary>True while the org's PIN, email or text sign-in waits for an answer. Cleared once the session signs in, online or offline.</summary>
-        public bool userAuthPending;
-        /// <summary>True once a PIN, email or text answer went out for this session, whatever came back. Cleared when it signs in.</summary>
-        public bool userAuthSubmitted;
-        /// <summary>True when the user data the app set with SetUserData names a user (<see cref="NamesAUser"/>).</summary>
-        public bool userNamedByApp;
         /// <summary>The app, org and app instance the session belongs to (offline RFC D6). Ids, not credentials.</summary>
         public string appKey;
         public string orgKey;
@@ -237,26 +230,6 @@ namespace AbxrLib.Runtime.Services.Transport
 
         /// <summary>The paired app instance (its id is the device id in paired mode). Empty when not paired.</summary>
         internal static string InstanceKeyOf(AuthPayload p) => string.IsNullOrEmpty(p?.appInstanceToken) ? "" : p.deviceId ?? "";
-
-        /// <summary>
-        /// The session ended while the PIN, email or text sign-in its org asked for waited, with no answer saved and no user the
-        /// app named. Its user can only be one the backend already has, from an answer that went out (offline RFC D7).
-        /// </summary>
-        internal bool AwaitedItsUser =>
-            userAuthPending && !signedInOnline && string.IsNullOrEmpty(loginValue) && !userNamedByApp;
-
-        /// <summary>
-        /// lib-backend names a custom sign-in's user from its id, else its email, name or username, and names none without them.
-        /// Other keys (a cohort) or user data the device sign-in sent back don't name a learner the session can upload under.
-        /// </summary>
-        internal static bool NamesAUser(Dictionary<string, string> userData) =>
-            userData != null && new[] { "id", "email", "name", "username" }.Any(k => userData.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v));
-
-        /// <summary>
-        /// <see cref="AwaitedItsUser"/>, and no answer ever went out, so the backend has no user for it either. Replaying it would
-        /// upload its records with no learner, so it's dropped instead.
-        /// </summary>
-        internal bool EndedBeforeItsUserSignedIn => AwaitedItsUser && !userAuthSubmitted;
 
         internal bool SameIdentity(string appKeyNow, string orgKeyNow, string instanceKeyNow) =>
             (appKey ?? "") == (appKeyNow ?? "") && (orgKey ?? "") == (orgKeyNow ?? "") && (instanceKey ?? "") == (instanceKeyNow ?? "");

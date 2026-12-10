@@ -482,50 +482,8 @@ namespace AbxrLib.Runtime.Services.Auth
         private bool _signedInOnline;
 
         /// <summary>
-        /// True from when the org's PIN, email or text sign-in waits for an answer (its prompt opened, or offline with a
-        /// cached PIN policy) until the session signs in. A session that ends first with no user the app named isn't
-        /// replayed (offline RFC D7), as 3.0 sent nothing before sign-in.
-        /// </summary>
-        private bool _userAuthPending;
-
-        /// <summary>
-        /// True once a PIN, email or text answer went out for this session. If the session ends before the answer comes back,
-        /// the backend may have taken it, so the replay signs in device-only first and keeps the session only if it has a user.
-        /// </summary>
-        private bool _userAuthSubmitted;
-
-        /// <summary>An email or text answer that's out and hasn't come back yet, saved as the session's login meanwhile.</summary>
-        private string _submittedAnswer;
-
-        /// <summary>The backend refused the last single-attempt request (IsCredentialRejection), not a lost connection or a server error.</summary>
-        private bool _lastSingleRequestRefused;
-
-        private void MarkUserAuthPending()
-        {
-            if (_userAuthPending) return;
-            _userAuthPending = true;
-            SaveSignIn();
-        }
-
-        /// <summary>
-        /// Offline with a cached PIN policy. Online, an MDM SSO identity would skip the PIN and name the session's user, so its
-        /// claims are saved with the session for the replay to name the same user. Otherwise the session waits on a PIN.
-        /// </summary>
-        private void WaitForThePinOffline()
-        {
-            if (!SsoIdentitySkipsTheSignIn())
-            {
-                MarkUserAuthPending();
-                return;
-            }
-            _userData ??= new Dictionary<string, string>();
-            if (MergeSsoAccessTokenIntoUserData(_userData)) SaveSignIn();
-        }
-
-        /// <summary>
         /// Saves the live session's sign-in without credentials, so the session can be signed in again if it ends before
-        /// its records are sent: at session start, on a login answer, on SetUserData, when the sign-in waits on an answer,
-        /// after device auth, and in AuthSucceeded.
+        /// its records are sent: at session start, on a login answer, on SetUserData, after device auth, and in AuthSucceeded.
         /// </summary>
         private void SaveSignIn()
         {
@@ -536,8 +494,7 @@ namespace AbxrLib.Runtime.Services.Auth
             if (_sessionUsedAuthHandoff) return;
             var transport = _getTransport?.Invoke();
             if (transport == null || transport.IsServiceTransport) return;
-            string login = !string.IsNullOrEmpty(_enteredAuthValue) ? _enteredAuthValue : _submittedAnswer;
-            bool hasLogin = !string.IsNullOrEmpty(login) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
+            bool hasLogin = !string.IsNullOrEmpty(_enteredAuthValue) && (_authMechanism?.type == "email" || _authMechanism?.type == "text");
             // A sign-in answer replaces _userData with the backend's, so user data set offline that AuthSucceeded hasn't
             // synced yet is kept from _offlineUserData.
             var userData = _userData != null ? new Dictionary<string, string>(_userData) : null;
@@ -550,12 +507,9 @@ namespace AbxrLib.Runtime.Services.Auth
             {
                 payload = SavedSignIn.WithoutCredentials(_payload),
                 loginType = hasLogin ? _authMechanism.type : null,
-                loginValue = hasLogin ? login : null,
+                loginValue = hasLogin ? _enteredAuthValue : null,
                 userData = userData,
                 signedInOnline = _signedInOnline,
-                userAuthPending = _userAuthPending,
-                userAuthSubmitted = _userAuthSubmitted,
-                userNamedByApp = SavedSignIn.NamesAUser(_offlineUserData),
                 appKey = SavedSignIn.AppKeyOf(_payload),
                 orgKey = SavedSignIn.OrgKeyOf(_payload),
                 instanceKey = SavedSignIn.InstanceKeyOf(_payload)
@@ -661,7 +615,6 @@ namespace AbxrLib.Runtime.Services.Auth
         {
             if (online) _offlinePromptPending = false;
             _inputRequestPending = true;
-            MarkUserAuthPending();
             OnInputRequested?.Invoke(_authMechanism.type, _authMechanism.prompt, _authMechanism.domain, firstAttempt ? "" : "Authentication Failed");
         }
         
@@ -731,7 +684,6 @@ namespace AbxrLib.Runtime.Services.Auth
                     _enteredAuthValue += "@" + _authMechanism.domain;
             }
             _offlineSignInReported = true;
-            _userAuthPending = false;
             SaveSignIn();
             AbxrUi.AuthUi?.Hide();
             Logcat.Info("Signed in offline. The session records now and uploads once the device is online.");
@@ -748,27 +700,12 @@ namespace AbxrLib.Runtime.Services.Auth
                 _authMechanism.prompt = input;
 
             IsUserAuthSubmitInFlight = true;
-            // The answer is out: a session that ends before it comes back may still have a user on the backend. An email or text
-            // answer is saved to send again; a PIN is never saved, so the mark has the replay sign in device-only instead.
-            _submittedAnswer = _authMechanism.type == "email" || _authMechanism.type == "text" ? _authMechanism.prompt : null;
-            _userAuthSubmitted = true;
-            SaveSignIn();
             _runner.StartCoroutine(AuthRequestCoroutine((success, errorMessage) =>
             {
-                _submittedAnswer = null;
                 // IsUserAuthSubmitInFlight stays set until the outcome is reported, so an app that ends the session from its
                 // OnAuthCompleted handler still gets the prompt closed (ClearAuthSession reads it).
-                if (!success && _lastSingleRequestRefused)
-                {
-                    // A refused answer names nobody. It isn't kept as the session's login, which a replay would send only to be
-                    // refused again, and the session waits on a new answer.
-                    _enteredAuthValue = null;
-                    _userAuthSubmitted = false;
-                    _userAuthPending = true;
-                    SaveSignIn();
-                }
                 // Store the entered value only for email and text so we can add it to UserData. PIN is never stored in UserData—only used as auth prompt.
-                else if (_authMechanism.type == "email" || _authMechanism.type == "text")
+                if (_authMechanism.type == "email" || _authMechanism.type == "text")
                 {
                     _enteredAuthValue = input;
                     if (_authMechanism.type == "email" && !string.IsNullOrEmpty(_authMechanism.domain) && input != null && !input.Contains("@"))
@@ -930,9 +867,7 @@ namespace AbxrLib.Runtime.Services.Auth
                         // was reported false, so a refusal later still reports it.
                         if (TryStartOfflineSignIn()) return;
                         reportedRetrying = true;
-                        bool pin = CachedPolicyIsPin();
-                        if (pin) WaitForThePinOffline();
-                        OnFailed?.Invoke(pin ? PinNeedsConnectionMessage : message);
+                        OnFailed?.Invoke(CachedPolicyIsPin() ? PinNeedsConnectionMessage : message);
                     }
                     catch (Exception ex) { Logcat.Error($"An OnAuthCompleted handler threw while device authentication was retrying: {ex}"); }
                 }));
@@ -1105,7 +1040,6 @@ namespace AbxrLib.Runtime.Services.Auth
         {
             int generation = _sessionGeneration;
             string pairedInstanceId = _pairedInstanceId;
-            _lastSingleRequestRefused = false;
             if (_stopping || !_attemptActive) { onComplete(false, null); yield break; }
             if (_getTransport == null) { onComplete(false, "Transport not set"); yield break; }
 
@@ -1189,7 +1123,6 @@ namespace AbxrLib.Runtime.Services.Auth
                 if (!withRetry)
                 {
                     _payload.buildType = savedBuildType;
-                    _lastSingleRequestRefused = IsCredentialRejection(result);
                     onComplete(false, ExtractAuthErrorMessage(result.Body) ?? "No response body.");
                     yield break;
                 }
@@ -1296,7 +1229,15 @@ namespace AbxrLib.Runtime.Services.Auth
         /// </summary>
         private bool TryCompleteUserAuthUsingMdmSsoIdentity()
         {
-            if (!SsoIdentitySkipsTheSignIn()) return false;
+            if (Configuration.Instance != null && Configuration.Instance.enableLearnerLauncherMode)
+                return false;
+            if (!Abxr.GetIsAuthenticated()) return false;
+            string token = Abxr.GetAccessToken();
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            var payload = Utils.TryDecodeJwtPayload(token);
+            if (payload == null || payload.Count == 0) return false;
+            if (!JwtPayloadHasUsableIdentity(payload)) return false;
+
             if (ResponseData == null) return false;
             ResponseData.UserData ??= new Dictionary<string, string>();
             if (!MergeSsoAccessTokenIntoUserData(ResponseData.UserData))
@@ -1309,21 +1250,6 @@ namespace AbxrLib.Runtime.Services.Auth
             _ssoUserDataMergedBeforeAuthSucceeded = true;
             Logcat.Info("MDM SSO user identity applied; skipping auth mechanism prompt (GET config authMechanism ignored for this session).");
             return true;
-        }
-
-        /// <summary>
-        /// An MDM SSO identity that <see cref="TryCompleteUserAuthUsingMdmSsoIdentity"/> would sign the session in with instead of
-        /// asking: learner launcher mode off, and an SSO access token with usable identity claims.
-        /// </summary>
-        private static bool SsoIdentitySkipsTheSignIn()
-        {
-            if (Configuration.Instance != null && Configuration.Instance.enableLearnerLauncherMode)
-                return false;
-            if (!Abxr.GetIsAuthenticated()) return false;
-            string token = Abxr.GetAccessToken();
-            if (string.IsNullOrWhiteSpace(token)) return false;
-            var payload = Utils.TryDecodeJwtPayload(token);
-            return payload != null && payload.Count > 0 && JwtPayloadHasUsableIdentity(payload);
         }
 
         /// <summary>
@@ -1610,9 +1536,6 @@ namespace AbxrLib.Runtime.Services.Auth
                 _userData = new Dictionary<string, string>(ResponseData.UserData);
             }
             _signedInOnline = !string.IsNullOrEmpty(ResponseData?.Token);
-            _userAuthPending = false;
-            _userAuthSubmitted = false;
-            _submittedAnswer = null;
             SaveSignIn();
             var offlineUserData = _offlineUserData;
             _offlineUserData = null;
@@ -1721,9 +1644,6 @@ namespace AbxrLib.Runtime.Services.Auth
             _userData = null;
             _credentialsRejectedByApi = false;
             _signedInOnline = false;
-            _userAuthPending = false;
-            _userAuthSubmitted = false;
-            _submittedAnswer = null;
             _offlinePromptPending = false;
             _offlineSignInReported = false;
             _offlineSignInSkipped = false;
