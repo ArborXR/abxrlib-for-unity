@@ -1,8 +1,8 @@
 // Copyright (c) 2026 ArborXR. All rights reserved.
 // PlayMode: the device-auth loop retries transient failures with backoff, latches refusals for the session, and stops
 // when EndSession or StartNewSession clears the session it belonged to. It reports its first transient failure as
-// OnAuthCompleted(false), then only a later success. SetUserData while device auth is out or retrying is saved with the
-// session and synced once it signs in.
+// OnAuthCompleted(false), then only a later success. SetUserData while the sign-in is under way (device auth out or
+// retrying, GET config out, the sign-in prompt up) is saved with the session and synced once it signs in.
 // Drives the real AbxrAuthService with a scripted transport, so no network is involved.
 // AuthFailureClassificationTests (EditMode) pins the classification table itself.
 using System;
@@ -481,6 +481,57 @@ public class AuthRetryTests : AbxrPlayModeTestBase
         Assert.AreEqual(true, synced, "Once the session signs in, the user data set offline must be synced.");
         Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
         Assert.AreEqual("learner-3", transport.LastPayload.authMechanism?["id"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_WhileGetConfigIsOut_SyncsOnceTheSessionSignsIn()
+    {
+        // Device auth has answered, and OnAuthCompleted waits on GET config (about 0.3 s online).
+        var transport = UseScriptedTransport(Authorized);
+        transport.HoldConfig = true;
+        bool reported = false;
+        bool? synced = null;
+        Abxr.OnAuthCompleted += (success, error) => reported = success;
+        Abxr.OnUserDataSyncCompleted = (success, error) => synced = success;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => transport.ConfigCalls >= 1, 5f);
+
+        Abxr.SetUserData("learner-4", new Dictionary<string, string> { ["cohort"] = "c" });
+        Assert.AreEqual("learner-4", transport.LastSignIn?.userData?["id"], "User data set while GET config is out must be saved with the session.");
+        transport.HoldConfig = false;
+        yield return WaitFor(() => synced.HasValue, 10f);
+
+        Assert.IsTrue(reported);
+        Assert.AreEqual(true, synced, "Once the session signs in, the user data set during GET config must be synced.");
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("learner-4", transport.LastPayload.authMechanism?["id"]);
+        Assert.AreEqual("c", transport.LastPayload.authMechanism?["cohort"]);
+    }
+
+    [UnityTest]
+    public IEnumerator SetUserData_WhileTheSignInPromptIsUp_SyncsAfterTheAnswer()
+    {
+        var transport = UseScriptedTransport(Authorized, new AuthMechanism { type = "text", prompt = "Employee ID", domain = "" });
+        transport.ConfigJson = "{}";
+        bool prompted = false;
+        bool reported = false;
+        bool? synced = null;
+        Abxr.OnInputRequested = (type, prompt, domain, error) => prompted = true;
+        Abxr.OnAuthCompleted += (success, error) => reported = success;
+        Abxr.OnUserDataSyncCompleted = (success, error) => synced = success;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompted, 10f);
+        Assert.IsTrue(prompted, "The sign-in asks for an answer.");
+
+        Abxr.SetUserData(null, new Dictionary<string, string> { ["cohort"] = "D" });
+        Abxr.OnInputSubmitted("Sam");
+        yield return WaitFor(() => synced.HasValue, 10f);
+
+        Assert.IsTrue(reported, "The answer signs in.");
+        Assert.AreEqual(true, synced, "The user data set while the prompt was up must be synced after the answer.");
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("Sam", transport.LastPayload.authMechanism?["id"], "With no id of its own, the sync keeps the user the answer named.");
+        Assert.AreEqual("D", transport.LastPayload.authMechanism?["cohort"]);
     }
 
     [UnityTest]

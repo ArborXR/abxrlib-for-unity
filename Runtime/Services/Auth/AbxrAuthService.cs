@@ -1953,10 +1953,11 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <param name="additionalUserData">Optional key-value pairs to merge with existing UserData (overwrites existing keys). May be empty to clear all userData.</param>
         public void SetUserData(string id = null, Dictionary<string, string> additionalUserData = null)
         {
-            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending || _signInScheduled))
+            if (!Authenticated && (_offlineSignInReported || _deviceAuthPending || _signInScheduled || _attemptActive))
             {
-                // Signed in offline, or device auth is still out, retrying offline (an app with no login records anyway) or
-                // scheduled by StartNewSession: keep it with the session (a replay sends it) and sync it once it signs in.
+                // The session's sign-in hasn't finished: scheduled by StartNewSession, device auth out or retrying offline (an
+                // app with no login records anyway), GET config out, the PIN or email prompt up, or signed in offline. Keep it
+                // with the session (a replay sends it) and sync it once it signs in.
                 _offlineUserData ??= new Dictionary<string, string>();
                 if (!string.IsNullOrEmpty(id)) _offlineUserData["id"] = id;
                 if (additionalUserData != null)
