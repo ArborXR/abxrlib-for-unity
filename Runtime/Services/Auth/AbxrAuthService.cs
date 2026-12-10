@@ -497,6 +497,9 @@ namespace AbxrLib.Runtime.Services.Auth
         /// <summary>An email or text answer that's out and hasn't come back yet, saved as the session's login meanwhile.</summary>
         private string _submittedAnswer;
 
+        /// <summary>The backend refused the last single-attempt request (IsCredentialRejection), not a lost connection or a server error.</summary>
+        private bool _lastSingleRequestRefused;
+
         private void MarkUserAuthPending()
         {
             if (_userAuthPending) return;
@@ -755,8 +758,17 @@ namespace AbxrLib.Runtime.Services.Auth
                 _submittedAnswer = null;
                 // IsUserAuthSubmitInFlight stays set until the outcome is reported, so an app that ends the session from its
                 // OnAuthCompleted handler still gets the prompt closed (ClearAuthSession reads it).
+                if (!success && _lastSingleRequestRefused)
+                {
+                    // A refused answer names nobody. It isn't kept as the session's login, which a replay would send only to be
+                    // refused again, and the session waits on a new answer.
+                    _enteredAuthValue = null;
+                    _userAuthSubmitted = false;
+                    _userAuthPending = true;
+                    SaveSignIn();
+                }
                 // Store the entered value only for email and text so we can add it to UserData. PIN is never stored in UserData—only used as auth prompt.
-                if (_authMechanism.type == "email" || _authMechanism.type == "text")
+                else if (_authMechanism.type == "email" || _authMechanism.type == "text")
                 {
                     _enteredAuthValue = input;
                     if (_authMechanism.type == "email" && !string.IsNullOrEmpty(_authMechanism.domain) && input != null && !input.Contains("@"))
@@ -1093,6 +1105,7 @@ namespace AbxrLib.Runtime.Services.Auth
         {
             int generation = _sessionGeneration;
             string pairedInstanceId = _pairedInstanceId;
+            _lastSingleRequestRefused = false;
             if (_stopping || !_attemptActive) { onComplete(false, null); yield break; }
             if (_getTransport == null) { onComplete(false, "Transport not set"); yield break; }
 
@@ -1176,6 +1189,7 @@ namespace AbxrLib.Runtime.Services.Auth
                 if (!withRetry)
                 {
                     _payload.buildType = savedBuildType;
+                    _lastSingleRequestRefused = IsCredentialRejection(result);
                     onComplete(false, ExtractAuthErrorMessage(result.Body) ?? "No response body.");
                     yield break;
                 }

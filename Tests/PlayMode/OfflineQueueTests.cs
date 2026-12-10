@@ -889,6 +889,29 @@ public class OfflineQueueTests : AbxrPlayModeTestBase
     }
 
     [UnityTest]
+    public IEnumerator SessionEndedAtThePromptAfterARefusedAnswer_IsNotUploaded()
+    {
+        UseOrgToken();
+        AskFor("email");
+        _server.Respond = (path, body) => path == AuthPath && body.Contains("\"type\":\"email\"")
+            ? new LocalRestServer.Answer(401, "{\"detail\":\"Invalid email\"}")
+            : Answer(path, body);
+        int prompts = 0;
+        Abxr.OnInputRequested = (t, prompt, domain, error) => prompts++;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => prompts == 1, 10f);
+        Abxr.Event("before_the_refusal", null, sendTelemetry: false);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Authentication failed")));
+
+        Abxr.OnInputSubmitted("wrong@example.com");
+        yield return WaitFor(() => prompts >= 2, 10f);
+        Assert.AreEqual(2, prompts, "Refused, and asked again.");
+        Abxr.EndSession();
+
+        Assert.AreEqual(0, Queue.SealedSessions().Count, "A refused answer names nobody, so it isn't kept to be refused again on every replay.");
+    }
+
+    [UnityTest]
     public IEnumerator CachedPinPolicy_SessionEndedOfflineBeforeThePin_IsNotUploaded()
     {
         CachePolicy("assessmentPin");
