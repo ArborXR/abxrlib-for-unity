@@ -36,6 +36,10 @@ public static partial class Abxr
 	/// credentials during those retries, the SDK stops retrying without firing again.
 	/// At the PIN or email step, each failed submission fires 'false', even one that failed for lack of a connection,
 	/// and the SDK asks for the input again.
+	/// Offline on a headset or desktop, when the organization's last config asked for an email or text sign-in, the SDK
+	/// asks for it anyway and fires 'true' once it's answered; the session records, and signs in online later without
+	/// firing again. With a PIN sign-in it fires 'false' with "A connection is needed to sign in with a PIN." and shows
+	/// the PIN pad once the device is online.
 	/// </summary>
 	public static Action<bool, string> OnAuthCompleted;
 
@@ -518,14 +522,79 @@ public static partial class Abxr
 	/// Start a new session with a fresh session identifier
 	/// Generates a new session ID and performs fresh authentication
 	/// Useful for starting new training experiences or resetting user context
+	/// What the ended session recorded is kept: on headsets and desktop, anything not yet sent stays on disk and uploads
+	/// as that session once the device is online. On WebGL it's dropped.
 	/// </summary>
 	public static void StartNewSession() => X?.StartNewSession();
 
 	/// <summary>
 	/// Ends the current session: sends all data (including closing any running assessment/objective/interaction),
 	/// then clears session state. Does not start a new session. Call StartAuthentication() when ready for a fresh session.
+	/// What it can't send right away is kept: on headsets and desktop it stays on disk and uploads as this session once the
+	/// device is online. On WebGL it's dropped.
 	/// </summary>
 	public static void EndSession() => X?.EndSession();
+
+	// ── Offline upload ────────────────────────────────────────────────────────────────────────────
+
+	/// <summary>What the SDK still has to upload. Records recorded offline wait on disk, grouped by session, until the device is online.</summary>
+	public readonly struct UploadStatus : IEquatable<UploadStatus>
+	{
+		/// <summary>Sessions with records waiting, the current one included.</summary>
+		public int PendingSessions { get; }
+		/// <summary>Records waiting, across every session.</summary>
+		public int PendingRecords { get; }
+		/// <summary>Records the backend accepted (or refused for good) since the app started.</summary>
+		public int UploadedRecords { get; }
+		/// <summary>True when nothing is waiting.</summary>
+		public bool AllUploaded => PendingRecords == 0;
+
+		public UploadStatus(int pendingSessions, int pendingRecords, int uploadedRecords)
+		{
+			PendingSessions = pendingSessions;
+			PendingRecords = pendingRecords;
+			UploadedRecords = uploadedRecords;
+		}
+
+		public bool Equals(UploadStatus other) =>
+			PendingSessions == other.PendingSessions && PendingRecords == other.PendingRecords && UploadedRecords == other.UploadedRecords;
+
+		public override bool Equals(object obj) => obj is UploadStatus other && Equals(other);
+
+		public override int GetHashCode() => (PendingSessions * 397 ^ PendingRecords) * 397 ^ UploadedRecords;
+	}
+
+	/// <summary>
+	/// Raised on the main thread when what's waiting to upload changes: about once a second while records are recorded or
+	/// sent, and at once when everything has uploaded. Use it to show upload progress, or to tell someone it's safe to
+	/// turn the headset off.
+	/// </summary>
+	public static event Action<UploadStatus> OnUploadStatusChanged;
+
+	internal static void RaiseUploadStatusChanged(UploadStatus status)
+	{
+		try
+		{
+			OnUploadStatusChanged?.Invoke(status);
+		}
+		catch (Exception ex)
+		{
+			Logcat.Error($"An OnUploadStatusChanged handler threw: {ex}");
+		}
+	}
+
+	/// <summary>Records waiting to upload, across every session. 0 when everything has uploaded.</summary>
+	public static int GetPendingUploadCount() => X?.GetUploadStatus().PendingRecords ?? 0;
+
+	/// <summary>What's waiting to upload. See <see cref="UploadStatus"/>.</summary>
+	public static UploadStatus GetUploadStatus() => X?.GetUploadStatus() ?? default;
+
+	/// <summary>
+	/// Deletes every record the SDK hasn't uploaded yet, from every session, the current one included, without unpairing
+	/// or ending the session (offline RFC D9). Use it when a headset's queued data must not reach the organization, for
+	/// example after a test run. Not undoable.
+	/// </summary>
+	public static void ClearQueuedData() => X?.ClearQueuedData();
 	
 	
 	// ── Custom Events ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -841,6 +910,7 @@ public static partial class Abxr
 	
 	/// <summary>
 	/// Get the session data with the default name 'state'
+	/// Offline the callback gets null, which doesn't mean nothing is saved: don't write a default over it.
 	/// Call this as follows:
 	/// StartCoroutine(StorageGetDefaultEntry(scope, result => {
 	///	    Logcat.Info("Result: " + result);
@@ -854,6 +924,7 @@ public static partial class Abxr
 	
 	/// <summary>
 	/// Get the session data with the given name
+	/// Offline the callback gets null, which doesn't mean nothing is saved: don't write a default over it.
 	/// Call this as follows:
 	/// StartCoroutine(StorageGetDefaultEntry(scope, result => {
 	///	    Logcat.Info("Result: " + result);
@@ -995,17 +1066,23 @@ public static partial class Abxr
 
 	/// <summary>
 	///   Gets the UUID of the organization where the device is assigned. Organizations are created in the
-	///   ArborXR Web Portal.
+	///   ArborXR Web Portal. A value set with SetOrgId() comes first, then the ArborXR client's. Without an org from the
+	///   client, as on a headset paired with a passcode, it's the organization the app signed in to. Until it signs in
+	///   online, that's the one its last online sign-in returned, so an offline sign-in has it too. Otherwise the Org ID in
+	///   the configuration, if any.
 	/// </summary>
-	/// <returns>UUID is provided as a string.</returns>
+	/// <returns>UUID is provided as a string. Empty or null when nothing supplies one.</returns>
 	public static string GetOrgId() => X?.GetOrgId();
 
+	/// <summary>The org ID auth builds credentials from: GetOrgId() without the sign-in value.</summary>
+	internal static string GetCredentialOrgId() => X?.GetCredentialOrgId();
+
 	/// <summary>
-	///   Sets the organization ID to use for auth. When set, this value is used instead of ArborMdmClient or Configuration.
-	///   Call before StartAuthentication(). Pass null to clear the override. On an Android or WebGL build that can pair, the
-	///   first authentication decides the launch's identity, so a value set after a launch settled with no organization is
-	///   ignored for that launch. An app that gets it after an async step should turn off auto-start and call
-	///   StartAuthentication() once it's set.
+	///   Sets the organization ID to use for auth. When set, this value is used instead of ArborMdmClient or Configuration,
+	///   and GetOrgId() returns it, even after a sign-in returns another. Call before StartAuthentication(). Pass null to
+	///   clear the override. On an Android or WebGL build that can pair, the first authentication decides the launch's
+	///   identity, so a value set after a launch settled with no organization is ignored for that launch. An app that gets
+	///   it after an async step should turn off auto-start and call StartAuthentication() once it's set.
 	/// </summary>
 	public static void SetOrgId(string orgId) => X?.SetOrgId(orgId);
 
@@ -1016,10 +1093,16 @@ public static partial class Abxr
 	/// </summary>
 	public static void SetAuthSecret(string authSecret) => X?.SetAuthSecret(authSecret);
 
-	/// <summary>Gets the name assigned to organization by admin through the ArborXR Web Portal.</summary>
+	/// <summary>
+	///   Gets the name assigned to organization by admin through the ArborXR Web Portal. Only the ArborXR client supplies
+	///   it, so it's empty without the client, even where GetOrgId() returns the organization the app signed in to.
+	/// </summary>
 	public static string GetOrgTitle() => X?.GetOrgTitle();
 
-	/// <summary>Gets the identifier generated by ArborXR when admin assigns title to organization.</summary>
+	/// <summary>
+	///   Gets the identifier generated by ArborXR when admin assigns title to organization. Like GetOrgTitle(), only the
+	///   ArborXR client supplies it.
+	/// </summary>
 	public static string GetOrgSlug() => X?.GetOrgSlug();
 
 	/// <summary>Gets the physical MAC address assigned to device by OEM.</summary>

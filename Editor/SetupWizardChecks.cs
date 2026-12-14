@@ -498,7 +498,8 @@ namespace AbxrLib.Editor
                 text += $"The SDK doesn't read {them} on App Tokens. ";
             else
                 text += $"The SDK doesn't sign in with {them}, but on a device without ArborXR MDM Abxr.GetOrgId() " +
-                        "still returns the Organization ID, and a secret set with Abxr.SetAuthSecret is paired with it. ";
+                        "still returns the Organization ID until a sign-in returns the organization, and a secret set with " +
+                        "Abxr.SetAuthSecret is paired with it. ";
 
             if (offersClear)
                 return text + (onAppTokens
@@ -589,8 +590,9 @@ namespace AbxrLib.Editor
             string text = "Production doesn't sign in with the Organization ID or Authorization Secret saved here " +
                           "(the device's MDM supplies them), but they ship inside the build";
             return hasOrgId
-                ? text + ", and on a device without ArborXR MDM Abxr.GetOrgId() still returns the Organization ID, " +
-                  "which a secret set with Abxr.SetAuthSecret is paired with. Clear them unless your app relies on that."
+                ? text + ", and on a device without ArborXR MDM Abxr.GetOrgId() still returns the Organization ID until a " +
+                  "sign-in returns the organization. A secret set with Abxr.SetAuthSecret is paired with it. Clear them unless " +
+                  "your app relies on that."
                 : text + ". Clear them.";
         }
 

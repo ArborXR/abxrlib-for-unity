@@ -164,6 +164,21 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         CollectionAssert.AreEqual(new[] { (false, "No organization identity") }, _reports);
     }
 
+    [UnityTest]
+    public IEnumerator SetUserData_RightAfterStartNewSession_WhileResolving_IsSyncedOnceSignedIn()
+    {
+        var transport = Start(pairedAs: InstanceId, Authorized);
+
+        Abxr.StartNewSession();
+        Assert.AreEqual(Abxr.PairingState.Resolving, Pairing.State, "The sign-in waits for a later frame.");
+        Abxr.SetUserData("sam");
+        yield return WaitFor(() => transport.AuthCalls >= 2, 5f);
+
+        Assert.AreEqual(2, transport.AuthCalls, "Device auth, then the sync of the user data set before it.");
+        Assert.AreEqual("custom", transport.LastPayload.authMechanism?["type"]);
+        Assert.AreEqual("sam", transport.LastPayload.authMechanism?["id"], "Kept, instead of refused as not authenticated.");
+    }
+
     // ── Paired bootstrap ──────────────────────────────────────────
 
     [UnityTest]
@@ -224,6 +239,57 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
         yield return WaitFor(() => _reports.Count > 1, 5f);
         Assert.AreEqual((false, "No organization identity"), _reports[1], "Not the session-wide rejection latch.");
         Assert.AreEqual(1, transport.AuthCalls);
+    }
+
+    [UnityTest]
+    public IEnumerator Revoke_DeletesTheQueuedSessions()
+    {
+        Start(pairedAs: InstanceId, Unauthorized);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Pairing revoked")));
+        var queue = QueueAnEndedSession();
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.AreEqual(0, queue.PendingRecords, "Offline RFC D5: a revoke deletes what the instance queued.");
+    }
+
+    [UnityTest]
+    public IEnumerator Suspension_KeepsTheQueuedSessions()
+    {
+        Start(pairedAs: InstanceId, Forbidden);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Access suspended")));
+        var queue = QueueAnEndedSession();
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(queue.PendingRecords > 0, "Offline RFC D5: a suspension keeps them for when access comes back.");
+    }
+
+    [UnityTest]
+    public IEnumerator ClearPairing_DeletesTheQueuedSessions()
+    {
+        Start(pairedAs: InstanceId, Authorized);
+        ModifyConfig("restUrl", "http://127.0.0.1:1/"); // ending the paired session's sends fail fast
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        var queue = QueueAnEndedSession();
+
+        Abxr.ClearPairing();
+
+        Assert.AreEqual(0, queue.PendingRecords, "Offline RFC D6: a cleared pairing's records don't go to the next one.");
+    }
+
+    /// <summary>A session an earlier launch ended before it could send, on disk in the REST transport's queue.</summary>
+    private static IRecordQueue QueueAnEndedSession()
+    {
+        var queue = AbxrSubsystem.Instance.RestTransportForTesting.QueueForTesting;
+        queue.SaveSignIn(new SavedSignIn { payload = new AuthPayload { sessionId = "earlier" } });
+        queue.Add("earlier", new QueuedRecord(QueuedKind.Event, new EventPayload { name = "queued", recordId = Guid.NewGuid().ToString() }));
+        queue.SealLive();
+        Assert.IsTrue(queue.PendingRecords > 0);
+        return queue;
     }
 
     [UnityTest]
@@ -1025,6 +1091,266 @@ public class PairingIdentityTests : AbxrPlayModeTestBase
 
         Assert.IsFalse(Abxr.StartPairing());
         Assert.AreEqual(Abxr.PairingState.Unpaired, Abxr.GetPairingState());
+    }
+
+    // ── The org ID the sign-in returns (SDK-106) ─────────────────
+    // Without the ArborXR client, GetOrgId() returns the org the backend says the app signed in to. The client's own value
+    // still wins, which only a device reaches (OrgIdResolutionTests covers the order).
+
+    private const string SignedInOrgId = "5f0c2a4e-8d1b-4c7a-9e3f-6b2d1a0c9e8f";
+
+    private static AuthTransportResult SignedInTo(string orgId) =>
+        new AuthTransportResult(true, AuthorizedBody + ",\"orgId\":\"" + orgId + "\"}", false, 200);
+
+    /// <summary>A config whose sign-in policy is none. With no injected policy the SDK takes it from here, and caches the sign-in.</summary>
+    private const string NoneConfig = "{\"authMechanism\":{\"type\":\"none\"}}";
+
+    /// <summary>The stored instance's credentials, with the sign-in policy left to the org's config so the sign-in is cached.</summary>
+    private void PolicyFromConfig(AuthRetryTests.ScriptedAuthTransport transport)
+    {
+        var auth = Auth(orgToken: null, buildType: "production");
+        auth.authMechanism = null;
+        SetRuntimeAuth(auth);
+        transport.ConfigJson = NoneConfig;
+    }
+
+    /// <summary>Caches an org for the stored instance, as an earlier online launch would have. Returns its key.</summary>
+    private static string CacheOrgForTheStoredInstance(string orgId)
+    {
+        string key = OfflineSettingsCache.KeyOf(new AuthPayload { appToken = AppToken, appInstanceToken = InstanceToken, deviceId = InstanceId });
+        AbxrSubsystem.Instance.OfflineSettingsForTesting.Save(key, new CachedOrgSettings { orgId = orgId });
+        return key;
+    }
+
+    [UnityTest]
+    public IEnumerator PairedSignIn_GetOrgId_ReturnsTheOrgItSignedInTo()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        ModifyConfig("orgID", "");
+        Assert.AreEqual("", Abxr.GetOrgId(), "Nothing supplies one before the sign-in.");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+    }
+
+    [UnityTest]
+    public IEnumerator OrgTokenSignIn_GetOrgId_ReturnsTheOrgItSignedInTo()
+    {
+        var transport = Start(pairedAs: null, SignedInTo(SignedInOrgId), orgToken: OrgToken, buildType: "development");
+        ModifyConfig("orgID", "");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(OrgToken, transport.LastPayload.orgToken);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+    }
+
+    [UnityTest]
+    public IEnumerator SignInWithoutAnOrgId_GetOrgId_KeepsTheConfiguredOne()
+    {
+        Start(pairedAs: InstanceId, Authorized);
+        ModifyConfig("orgID", LegacyOrgId);
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.IsNull(Abxr.GetAuthResponse().OrgId, "A backend from before SDK-100 sends no orgId.");
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId(), "As before SDK-106.");
+    }
+
+    [UnityTest]
+    public IEnumerator SetOrgId_WinsOverTheSignIn()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        Abxr.SetOrgId(LegacyOrgId);
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State, "An org id alone isn't an org credential.");
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId());
+    }
+
+    [UnityTest]
+    public IEnumerator TheSignInsOrgId_IsNotSentOnTheNextSignIn()
+    {
+        // The backend never answers a legacy credential with another org; a different one here shows which value is sent.
+        var transport = Start(pairedAs: null, SignedInTo(SignedInOrgId));
+        SetRuntimeAuth(LegacyAuth(orgId: LegacyOrgId, authSecret: "secret", buildType: "development"));
+        ModifyConfig("orgID", ""); // a configured one would be sent instead, hiding what this checks
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+        Assert.AreEqual("", Abxr.GetCredentialOrgId(), "Credentials are built without the sign-in's org.");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+
+        Assert.IsTrue(_reports[1].success);
+        Assert.AreEqual(2, transport.AuthCalls);
+        Assert.AreEqual(LegacyOrgId, transport.LastPayload.orgId, "What a sign-in returns never becomes what the next one sends.");
+    }
+
+    [UnityTest]
+    public IEnumerator APairedHubsHandoff_CarriesTheOrgItSignedInTo()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        StringAssert.Contains("\"OrgId\":\"" + SignedInOrgId + "\"", AbxrSubsystem.Instance.GetHandoffJsonForTesting());
+        Assert.IsTrue(AbxrSubsystem.Instance.LaunchAppWithAuthHandoffForTest("com.example.module"));
+        FullTeardownForAppSwitch(clearAuthHandoff: false);
+        BaseSetUpForAppSwitch();
+
+        Start(pairedAs: null, Authorized);
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.SessionUsedAuthHandoff());
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The module reports the hub's org.");
+    }
+
+    [UnityTest]
+    public IEnumerator Revoke_GetOrgId_DropsTheRevokedOrg()
+    {
+        var transport = Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        PolicyFromConfig(transport);
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        string orgIdTheAppSaw = null;
+        void OnRevoked(Abxr.PairingState state, Abxr.PairingChangeReason reason)
+        {
+            if (reason == Abxr.PairingChangeReason.Revoked) orgIdTheAppSaw = Abxr.GetOrgId();
+        }
+        Abxr.OnPairingStateChanged += OnRevoked;
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Pairing revoked")));
+        transport.AnswerNextWith(Unauthorized);
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+        Abxr.OnPairingStateChanged -= OnRevoked;
+
+        Assert.AreEqual((false, "Pairing revoked"), _reports[1]);
+        Assert.AreEqual("", orgIdTheAppSaw, "The app's handler doesn't see the revoked org.");
+        Assert.AreEqual("", Abxr.GetOrgId());
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 2, 5f);
+        Assert.AreEqual((false, "No organization identity"), _reports[2]);
+        Assert.AreEqual("", Abxr.GetOrgId(), "Nor after an attempt with no identity.");
+    }
+
+    [UnityTest]
+    public IEnumerator AHandoffWithoutAnOrgId_DoesntStandInTheReceiversCachedOrg()
+    {
+        Start(pairedAs: InstanceId, Authorized);
+        ModifyConfig("orgID", "");
+        string key = CacheOrgForTheStoredInstance(LegacyOrgId);
+        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson.TrimEnd('}') + ",\"OrgId\":\"\"}"); // a launcher before 3.1
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.SessionUsedAuthHandoff());
+        Assert.AreEqual(key, AbxrSubsystem.Instance.AuthServiceForTesting.IdentityKeyForTesting, "The cached entry is this identity's.");
+        Assert.AreEqual("", Abxr.GetOrgId(), "The launcher didn't say which org, and the receiver's own isn't a stand-in for it.");
+    }
+
+    [UnityTest]
+    public IEnumerator AHandoffsOrg_IsNotCachedAsTheReceiversOwn()
+    {
+        var transport = Start(pairedAs: InstanceId, Authorized);
+        PolicyFromConfig(transport);
+        ModifyConfig("orgID", "");
+        string key = CacheOrgForTheStoredInstance(LegacyOrgId);
+        AbxrAuthService.SetAuthHandoffForTesting(HandoffJson.TrimEnd('}') + ",\"OrgId\":\"" + SignedInOrgId + "\"}");
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+
+        Assert.IsTrue(_reports[0].success);
+        Assert.AreEqual(1, transport.ConfigCalls, "GET config ran, so the settings were saved.");
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The handed-over session's org.");
+        Assert.AreEqual(LegacyOrgId, AbxrSubsystem.Instance.OfflineSettingsForTesting.Get(key)?.orgId,
+            "An offline launch of this app still gets its own org, not the launcher's.");
+    }
+
+    [UnityTest]
+    public IEnumerator ARevokeAReplayFinds_GetOrgId_DropsTheRevokedOrg()
+    {
+        Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        string orgIdTheAppSaw = null;
+        void OnRevoked(Abxr.PairingState state, Abxr.PairingChangeReason reason)
+        {
+            if (reason == Abxr.PairingChangeReason.Revoked) orgIdTheAppSaw = Abxr.GetOrgId();
+        }
+        Abxr.OnPairingStateChanged += OnRevoked;
+        try { AbxrSubsystem.Instance.AuthServiceForTesting.RevokePairingFromReplay(); }
+        finally { Abxr.OnPairingStateChanged -= OnRevoked; }
+
+        Assert.IsTrue(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated, "The live session is still signed in.");
+        Assert.AreEqual("", orgIdTheAppSaw, "The app's handler doesn't see the revoked org.");
+        Assert.AreEqual("", Abxr.GetOrgId());
+    }
+
+    [UnityTest]
+    public IEnumerator AReAuth_GetOrgId_KeepsTheOrgWhileItSignsIn()
+    {
+        // The sign-in policy is the app's own, so the org's config isn't what caches the org.
+        var transport = Start(pairedAs: InstanceId, SignedInTo(SignedInOrgId));
+        ModifyConfig("orgID", "");
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+
+        transport.Hold = true;
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => transport.AuthCalls > 1, 5f);
+        Assert.IsFalse(AbxrSubsystem.Instance.AuthServiceForTesting.Authenticated);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId(), "The org this identity signed in to, while it signs in again.");
+
+        transport.Hold = false;
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+        Assert.IsTrue(_reports[1].success);
+        Assert.AreEqual(SignedInOrgId, Abxr.GetOrgId());
+    }
+
+    [UnityTest]
+    public IEnumerator ASuspendedPairing_GetOrgId_KeepsItsOrgOnARetry()
+    {
+        Start(pairedAs: InstanceId, Forbidden);
+        ModifyConfig("orgID", "");
+        CacheOrgForTheStoredInstance(LegacyOrgId);
+        LogAssert.Expect(LogType.Error, new Regex(Regex.Escape("Authentication failure: Access suspended")));
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 0, 5f);
+        Assert.AreEqual((false, "Access suspended"), _reports[0]);
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId());
+
+        Abxr.StartAuthentication();
+        yield return WaitFor(() => _reports.Count > 1, 5f);
+
+        Assert.AreEqual((false, "Access suspended"), _reports[1]);
+        Assert.AreEqual(Abxr.PairingState.Paired, Pairing.State);
+        Assert.AreEqual(LegacyOrgId, Abxr.GetOrgId(), "Still paired, so still its org.");
     }
 
     // ── Helpers ───────────────────────────────────────────────────
