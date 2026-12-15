@@ -23,10 +23,9 @@ namespace AbxrLib.Runtime.Services.Telemetry
             }
         }
 
-        private void RecordLocation()
+        internal void RecordLocation()
         {
-            if (transform.position.Equals(_currentPosition)) return;
-            if (transform.rotation.Equals(_currentRotation)) return;
+            if (transform.position.Equals(_currentPosition) && transform.rotation.Equals(_currentRotation)) return;
 
             _currentPosition = transform.position;
             _currentRotation = transform.rotation;
