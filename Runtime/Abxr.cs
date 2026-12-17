@@ -479,7 +479,9 @@ public static partial class Abxr
 	/// <summary>
 	/// Deletes the stored pairing. A paired app becomes Unpaired and stops sending; whether to offer pairing again is the
 	/// app's call. A signed-in session ends the way EndSession() does: open assessments close, queued data is flushed to
-	/// the organization it belongs to (blocking, like EndSession), and super metadata is cleared.
+	/// the organization it belongs to (blocking, like EndSession), and super metadata is cleared. Then whatever wasn't
+	/// sent, earlier offline sessions included, is deleted (DropReason.Cleared). On a managed headset or with an org token
+	/// it changes nothing; to delete queued data there, or without unpairing, call ClearQueuedData().
 	/// </summary>
 	public static void ClearPairing() => X?.Pairing?.ClearPairing();
 
