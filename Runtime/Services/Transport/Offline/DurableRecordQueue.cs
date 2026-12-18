@@ -859,9 +859,10 @@ namespace AbxrLib.Runtime.Services.Transport.Offline
         }
 
         /// <summary>
-        /// Keeps the queue within its disk budget (offline RFC D3): telemetry goes first, oldest session first, then
-        /// whole sessions, oldest first. The live session's records are never deleted; when only they are left over the
-        /// budget, new records are refused until uploads make room.
+        /// Keeps the queue within its disk budget (offline RFC D3): telemetry goes first, oldest session first and the live
+        /// session's last, then whole sealed sessions, oldest first. The live session itself is never dropped, so its
+        /// events, logs and storage stay; when only they are left over the budget, new records are refused until uploads
+        /// make room.
         /// </summary>
         private void EnforceBudget()
         {

@@ -150,7 +150,7 @@ Use the same logical id (e.g. employee id) as the primary id when it clearly ide
 **StartNewSession()** clears all auth state (including user data) and then runs fresh authentication. So:
 
 - **Wrong:** `SetUserData(...)` then `StartNewSession()` – the user data is cleared before the new session uses it.
-- **Right (new session on login):** Call `StartNewSession()` first; in your **OnAuthCompleted** handler, when auth succeeds, call `SetUserData(...)` and `Register(...)` so the new session is tied to the logged-in user. Offline, the handler gets `false` while the SDK retries: call `SetUserData(...)` then too, and the user data is saved with the session and sent when it uploads.
+- **Right (new session on login):** Call `StartNewSession()` first; in your **OnAuthCompleted** handler, when auth succeeds, call `SetUserData(...)` and `Register(...)` so the new session is tied to the logged-in user. Offline, the handler usually gets `false` while the SDK retries (an email or text sign-in can get `true`; see below): call `SetUserData(...)` on `false` too, and the user data is saved with the session and sent when it uploads.
 - **Right (same session, only identify):** Call only `SetUserData(...)` and `Register(...)`; do **not** call `StartNewSession()`.
 
 ---
@@ -175,7 +175,7 @@ Abxr.OnAuthCompleted += (success, errorMessage) => {
 
 Subscribe **before** auth runs (e.g. in `Start()` or earlier; with auto-start auth, that means as early as your scene allows).
 
-If the headset is offline or can't reach the ArborXR backend, **OnAuthCompleted** fires `false` right away, with a message saying the SDK is retrying in the background, so your app can go ahead without the user's identity as it would after any failed auth. The SDK keeps retrying, waiting longer between attempts, and fires **OnAuthCompleted** again with `true` once a retry succeeds. If the backend refuses the credentials instead, the SDK stops retrying and does not fire again. One sign-in can therefore report `false` and then `true`, so make your handler safe to run twice: keep anything that must happen once, such as starting a level, behind a flag. You don't need to call `Abxr.StartAuthentication()` again; while the SDK is retrying, that call does nothing. At the PIN or email step, each failed submission also fires **OnAuthCompleted** with `false`, even one that failed because the headset went offline, and the SDK asks for the input again.
+If the headset is offline or can't reach the ArborXR backend, **OnAuthCompleted** fires `false` right away, with a message saying the SDK is retrying in the background, so your app can go ahead without the user's identity as it would after any failed auth. On headsets and desktop from 3.1, once the app has signed in online on that device, two cases differ (see [Offline Capture](README.md#offline-capture)): an org that asks for an email or text sign-in gets the prompt offline instead, and **OnAuthCompleted** fires `true` once it's answered, with no second call when the backend accepts the answer (if it refuses it, **OnAuthCompleted** fires `false` and the prompt comes back); a PIN org's message is "A connection is needed to sign in with a PIN." The SDK keeps retrying, waiting longer between attempts, and fires **OnAuthCompleted** again with `true` once a retry succeeds. If the backend refuses the credentials instead, the SDK stops retrying and does not fire again. One sign-in can therefore report `false` and then `true`, so make your handler safe to run twice: keep anything that must happen once, such as starting a level, behind a flag. You don't need to call `Abxr.StartAuthentication()` again; while the SDK is retrying, that call does nothing. At the PIN or email step, each failed submission also fires **OnAuthCompleted** with `false`, even one that failed because the headset went offline, and the SDK asks for the input again.
 
 A delayed authentication finishes wherever the user is at that moment. The SDK may then ask for the PIN or email (**OnInputRequested**, or the built-in sign-in UI) and send the first module to **OnModuleTarget**. Make both safe to arrive mid-content, for example by holding the navigation until the user reaches a natural break.
 
@@ -255,7 +255,7 @@ Use this to implement or audit an integration.
 
 ### Auth and navigation
 
-- [ ] If the app needs auth before proceeding, it subscribes to **OnAuthCompleted** and continues only when `success` is true. The handler is safe to run twice: offline, it gets `false` first and `true` once a retry succeeds.
+- [ ] If the app needs auth before proceeding, it subscribes to **OnAuthCompleted** and continues only when `success` is true. The handler is safe to run twice: offline, it usually gets `false` first and `true` once a retry succeeds, and an offline email or text sign-in can get `true` and later `false` if the backend refuses the answer.
 - [ ] **OnModuleTarget** is subscribed (and unsubscribed in OnDisable/OnDestroy); the handler navigates to the requested module/scenario.
 - [ ] If the app has multi-module sequences, **OnAllModulesCompleted** is subscribed and used to e.g. go home and call **Abxr.StartNewSession()**.
 
